@@ -1,7 +1,7 @@
 //! Wallpaper Engine's part of the Steam Workshop.
 
-use super::{list, text, usable, Call, Filter, Input, Item, Kind, Page, Problem, Query, Stop};
-use serde_json::Value;
+use super::{usable, Filter, Http, Input, Item, Kind, Page, Problem, Query, Stop};
+use crate::steam::messages::{File, Files, QueryFiles};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 /// Wallpaper Engine itself.
 pub const APP_ID: &str = "431960";
+const APP: u32 = 431_960;
 const PER_PAGE: u64 = 100;
 /// How often to look how far a download is.
 const TICK: Duration = Duration::from_millis(300);
@@ -133,42 +134,37 @@ pub fn adapt(query: &mut Query) {
     }
 }
 
-pub fn call(query: &Query, key: &str) -> Call {
-    let (sorting, days) = match query.one("sorting").unwrap_or("3/7").split_once('/') {
-        Some((sorting, days)) => (sorting, Some(days)),
-        None => (query.one("sorting").unwrap_or_default(), None),
-    };
-    let mut call = Call::new("https://api.steampowered.com/IPublishedFileService/QueryFiles/v1")
-        .with("key", key)
-        .with("creator_appid", APP_ID)
-        .with("appid", APP_ID)
-        .with("page", query.page)
-        .with("numperpage", PER_PAGE)
-        .with("format", "json")
-        .with("return_tags", true)
-        .with("return_vote_data", true)
-        .with("return_short_description", true)
-        .with("query_type", sorting)
-        .with("match_all_tags", true);
-    if let Some(days) = days {
-        call = call.with("days", days);
-    }
-    if !query.text.trim().is_empty() {
-        call = call.with("search_text", query.text.trim());
-    }
-    let tags = TAGS.iter().flat_map(|key| query.many(key));
-    for (index, tag) in tags.enumerate() {
-        call = call.with(&format!("requiredtags[{index}]"), tag);
-    }
+pub fn search(http: &Http, query: &Query) -> Result<Page, String> {
+    let found: Files =
+        http.steam.call(&http.agent, "PublishedFile.QueryFiles#1", &question(query))?;
+    Ok(page(query, found))
+}
+
+fn question(query: &Query) -> QueryFiles {
+    let sorting = query.one("sorting").unwrap_or("3/7");
+    let (sorting, days) = sorting.split_once('/').unwrap_or((sorting, "0"));
     // Parts for making wallpapers, settings for others, and programs for Windows.
     let mut unwanted = vec!["Asset", "Preset", "Application"];
     if query.one("mature").is_none() {
         unwanted.push("Mature");
     }
-    for (index, tag) in unwanted.into_iter().enumerate() {
-        call = call.with(&format!("excludedtags[{index}]"), tag);
+    QueryFiles {
+        sorting: sorting.parse().unwrap_or_default(),
+        days: days.parse().unwrap_or_default(),
+        page: query.page,
+        per_page: PER_PAGE as u32,
+        made_with: APP,
+        app: APP,
+        tags: TAGS.iter().flat_map(|key| query.many(key)).cloned().collect(),
+        unwanted: unwanted.into_iter().map(Into::into).collect(),
+        all_tags: true,
+        text: query.text.trim().into(),
+        with_votes: true,
+        with_tags: true,
+        with_description: true,
+        with_details: true,
+        without_markup: true,
     }
-    call
 }
 
 /// What there is to know about a wallpaper in the workshop.
@@ -184,43 +180,34 @@ pub struct Facts {
 }
 
 impl Facts {
-    fn read(file: &Value) -> Self {
-        // Large numbers are sent as text.
-        let number = |value: &Value| {
-            value.as_u64().or_else(|| value.as_str()?.parse().ok()).unwrap_or_default()
-        };
-        let votes = |key: &str| number(&file["vote_data"][key]) as f32;
-        let (up, down) = (votes("votes_up"), votes("votes_down"));
+    fn read(file: &File) -> Self {
+        let votes = file.votes.clone().unwrap_or_default();
+        let (up, down) = (votes.up as f32, votes.down as f32);
         Self {
-            about: text(&file["short_description"]).trim().into(),
-            bytes: number(&file["file_size"]),
-            subscribers: number(&file["subscriptions"]),
+            about: file.about.trim().into(),
+            bytes: file.bytes,
+            subscribers: file.subscribers.into(),
             liked: (up + down >= 10.0).then_some(up / (up + down)),
-            updated: number(&file["time_updated"]),
+            updated: file.updated.into(),
         }
     }
 }
 
-pub fn parse(query: &Query, body: &Value) -> Page {
-    let response = &body["response"];
-    let total = response["total"].as_u64().unwrap_or(0);
-    let items = usable(list(&response["publishedfiledetails"]).map(|file| {
-        let id = text(&file["publishedfileid"]);
-        let page = format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
+fn page(query: &Query, found: Files) -> Page {
+    let total = found.total.into();
+    let items = usable(found.files.into_iter().filter(|file| file.id != 0).map(|file| {
+        let page = format!("https://steamcommunity.com/sharedfiles/filedetails/?id={}", file.id);
         Item {
-            name: text(&file["title"]).trim().into(),
+            id: file.id.to_string(),
+            name: file.title.trim().into(),
             kind: Kind::Workshop,
-            thumbnail: text(&file["preview_url"]),
+            facts: Some(Facts::read(&file)),
+            thumbnail: file.preview,
             download: page.clone(),
             page,
             size: None,
             author: None,
-            tags: list(&file["tags"])
-                .map(|tag| text(&tag["tag"]))
-                .filter(|t| !t.is_empty())
-                .collect(),
-            facts: Some(Facts::read(file)),
-            id,
+            tags: file.tags.into_iter().map(|tag| tag.tag).filter(|t| !t.is_empty()).collect(),
         }
     }));
     Page { next: query.next(total, PER_PAGE), items, total }
@@ -445,12 +432,7 @@ fn complaint(line: &str) -> Option<Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn values(call: &Call, start: &str) -> Vec<String> {
-        let found = call.parameters.iter().filter(|(key, _)| key.starts_with(start));
-        found.map(|(_, value)| value.clone()).collect()
-    }
+    use crate::steam::messages::{Tag, Votes};
 
     #[test]
     fn everything_chosen_has_to_be_true() {
@@ -458,28 +440,22 @@ mod tests {
         query.chosen.insert("type", vec!["Scene".into()]);
         query.chosen.insert("genre", vec!["Nature".into()]);
         query.chosen.insert("features", vec!["HDR".into(), "3D".into()]);
-        let request = call(&query, "secret");
-        assert_eq!(values(&request, "requiredtags["), ["Scene", "Nature", "HDR", "3D"]);
-        assert_eq!(values(&request, "match_all_tags"), ["true"]);
-        assert!(request.parameters.iter().any(|(key, _)| key == "requiredtags[3]"));
-
-        assert!(values(&request, "excludedtags[").contains(&"Mature".into()));
+        let asked = question(&query);
+        assert_eq!(asked.tags, ["Scene", "Nature", "HDR", "3D"]);
+        assert!(asked.all_tags && asked.unwanted.contains(&"Mature".into()));
         query.chosen.insert("mature", vec!["true".into()]);
-        assert_eq!(values(&call(&query, ""), "excludedtags["), ["Asset", "Preset", "Application"]);
+        assert_eq!(question(&query).unwanted, ["Asset", "Preset", "Application"]);
     }
 
     #[test]
     fn sorting_follows_the_search() {
-        let sorting = |query: &Query| {
-            let call = call(query, "");
-            (values(&call, "query_type"), values(&call, "days"))
-        };
+        let sorting = |query: &Query| (question(query).sorting, question(query).days);
         let mut query = Query::default();
         adapt(&mut query);
-        assert_eq!(sorting(&query), (vec!["3".into()], vec!["7".into()]));
+        assert_eq!(sorting(&query), (3, 7));
         query.text = "rain".into();
         adapt(&mut query);
-        assert_eq!(sorting(&query), (vec!["12".into()], vec![]));
+        assert_eq!(sorting(&query), (12, 0));
         query.text.clear();
         adapt(&mut query);
         assert_eq!(query, Query::default());
@@ -487,7 +463,7 @@ mod tests {
         query.text = "rain".into();
         query.chosen.insert("sorting", vec!["1".into()]);
         adapt(&mut query);
-        assert_eq!(sorting(&query).0, ["1"]);
+        assert_eq!(sorting(&query), (1, 0));
     }
 
     #[test]
@@ -499,15 +475,23 @@ mod tests {
 
     #[test]
     fn results() {
-        let body = json!({ "response": { "total": 101, "publishedfiledetails": [
-            { "publishedfileid": "123", "title": "Rain ", "preview_url": "https://images.steamusercontent.com/1",
-              "file_size": "114773033", "subscriptions": 8430, "time_updated": 1_798_408_930,
-              "short_description": "It rains.", "vote_data": { "votes_up": 97, "votes_down": 3 },
-              "tags": [{ "tag": "Scene" }, { "tag": "Nature" }] },
-            { "publishedfileid": "124", "result": 9 },
-            { "publishedfileid": "125", "preview_url": "https://images.steamusercontent.com/2" }
-        ]}});
-        let page = parse(&Query { page: 1, ..Query::default() }, &body);
+        let preview = |n| format!("https://images.steamusercontent.com/{n}");
+        let rain = File {
+            id: 123,
+            title: "Rain ".into(),
+            preview: preview(1),
+            bytes: 114_773_033,
+            subscribers: 8430,
+            updated: 1_798_408_930,
+            about: "It rains.".into(),
+            votes: Some(Votes { up: 97, down: 3 }),
+            tags: ["Scene", "Nature"].map(|tag| Tag { tag: tag.into() }).into(),
+        };
+        let hidden = File { id: 124, ..File::default() };
+        let plain = File { id: 125, preview: preview(2), ..File::default() };
+        let nameless = File { preview: preview(3), ..File::default() };
+        let found = Files { total: 101, files: vec![rain, hidden, plain, nameless] };
+        let page = page(&Query { page: 1, ..Query::default() }, found);
         assert_eq!(page.next, Some(2));
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.items[0].name, "Rain");

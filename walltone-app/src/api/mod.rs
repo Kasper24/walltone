@@ -6,6 +6,7 @@ mod unsplash;
 mod wallhaven;
 mod workshop;
 
+use crate::steam::Steam;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -218,22 +219,20 @@ impl Provider {
     /// The name its API key is stored under.
     pub fn key(self) -> Option<&'static str> {
         match self {
-            Self::Wallhaven => None,
+            Self::Wallhaven | Self::Workshop => None,
             Self::Unsplash => Some("apiKeys.unsplash"),
             Self::PexelsImages | Self::PexelsVideos => Some("apiKeys.pexels"),
             Self::PixabayImages | Self::PixabayVideos => Some("apiKeys.pixabay"),
-            Self::Workshop => Some("apiKeys.wallpaperEngine"),
         }
     }
 
-    /// Where to get an API key.
+    /// Where to get an API key, or nothing if none is needed.
     pub fn key_page(self) -> &'static str {
         match self {
-            Self::Wallhaven => "https://wallhaven.cc/settings/account",
+            Self::Wallhaven | Self::Workshop => "",
             Self::Unsplash => "https://unsplash.com/oauth/applications",
             Self::PexelsImages | Self::PexelsVideos => "https://www.pexels.com/api/key/",
             Self::PixabayImages | Self::PixabayVideos => "https://pixabay.com/api/docs/",
-            Self::Workshop => "https://steamcommunity.com/dev/apikey",
         }
     }
 
@@ -254,16 +253,17 @@ impl Provider {
         (self == Self::Workshop).then_some("type")
     }
 
-    fn call(self, query: &Query, key: &str) -> Call {
-        match self {
+    /// Nothing for the workshop, which is no website.
+    fn call(self, query: &Query, key: &str) -> Option<Call> {
+        Some(match self {
             Self::Wallhaven => wallhaven::call(query),
             Self::Unsplash => unsplash::call(query, key),
             Self::PexelsImages => pexels::call(query, key, false),
             Self::PexelsVideos => pexels::call(query, key, true),
             Self::PixabayImages => pixabay::call(query, key, false),
             Self::PixabayVideos => pixabay::call(query, key, true),
-            Self::Workshop => workshop::call(query, key),
-        }
+            Self::Workshop => return None,
+        })
     }
 
     fn parse(self, query: &Query, body: &Value) -> Page {
@@ -274,7 +274,7 @@ impl Provider {
             Self::PexelsVideos => pexels::parse(query, body, true),
             Self::PixabayImages => pixabay::parse(query, body, false),
             Self::PixabayVideos => pixabay::parse(query, body, true),
-            Self::Workshop => workshop::parse(query, body),
+            Self::Workshop => Page::default(),
         }
     }
 
@@ -286,8 +286,10 @@ impl Provider {
     }
 
     pub fn search(self, http: &Http, query: &Query, key: &str) -> Result<Page, String> {
-        let call = self.call(query, key);
-        let mut request = http.0.get(call.url);
+        let Some(call) = self.call(query, key) else {
+            return workshop::search(http, query);
+        };
+        let mut request = http.agent.get(call.url);
         for (name, value) in &call.parameters {
             request = request.query(name, value);
         }
@@ -328,7 +330,10 @@ impl Provider {
 
 /// Shares connections between requests.
 #[derive(Clone)]
-pub struct Http(ureq::Agent);
+pub struct Http {
+    agent: ureq::Agent,
+    steam: Steam,
+}
 
 impl Default for Http {
     fn default() -> Self {
@@ -340,14 +345,14 @@ impl Default for Http {
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .build();
-        Self(config.into())
+        Self { agent: config.into(), steam: Steam::default() }
     }
 }
 
 impl Http {
     /// A small file, such as a thumbnail.
     pub fn bytes(&self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
-        let mut response = self.0.get(url).call().map_err(|e| e.to_string())?;
+        let mut response = self.agent.get(url).call().map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             return Err(format!("the server answered with error {}", response.status().as_u16()));
         }
@@ -370,7 +375,7 @@ impl Http {
         let failed = |e: &dyn std::fmt::Display| {
             Problem::Other(format!("Could not download {}: {e}", item.name))
         };
-        let response = self.0.get(&item.download).call().map_err(|e| failed(&e))?;
+        let response = self.agent.get(&item.download).call().map_err(|e| failed(&e))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             return Err(failed(&format!("the server answered with error {status}")));

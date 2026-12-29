@@ -211,12 +211,7 @@ impl App {
     fn api_keys(&mut self, ui: &mut Ui) {
         card(ui, "API keys", |ui| {
             ui.weak("Kept in the password store of your system.");
-            for provider in [
-                Provider::Unsplash,
-                Provider::PexelsImages,
-                Provider::PixabayImages,
-                Provider::Workshop,
-            ] {
+            for provider in [Provider::Unsplash, Provider::PexelsImages, Provider::PixabayImages] {
                 let Some(name) = provider.key() else { continue };
                 if !self.keys.contains_key(name) {
                     self.load_key(name);

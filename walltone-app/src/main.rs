@@ -13,6 +13,7 @@ mod library;
 mod paths;
 mod service;
 mod settings;
+mod steam;
 mod theme;
 mod thumbnails;
 mod ui;

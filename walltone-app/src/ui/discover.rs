@@ -403,11 +403,7 @@ impl App {
     ) {
         let title = format!("{} needs an API key", provider.title());
         let text = error.unwrap_or_else(|| {
-            let more = match provider {
-                Provider::Workshop => " It asks for a domain name, but \"localhost\" will do.",
-                _ => "",
-            };
-            format!("Keys are free. Create one on their site, then paste it here.{more}")
+            "Keys are free. Create one on their site, then paste it here.".into()
         });
         style::empty(ui, icons::KEY_ROUND, &title, &text, |ui| {
             style::centered_row(ui, "key", 40.0, |ui| {

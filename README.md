@@ -48,6 +48,7 @@ Both apps use the same settings, so you can switch between them.
   - See the exact effects, colors and transitions on a wallpaper before you set it
 
 - **Steam Workshop** (`walltone-app`):
+  - Search it without an API key or an account
   - Previews move when you point at them, and everything you already have is marked
   - What you subscribe to in Steam shows up in the library by itself
   - Downloads show how far they are, can be stopped, and only ask for your account once
@@ -161,7 +162,7 @@ To get the most out of Walltone, a one-time setup is recommended:
 - **Configure Online Sources**: In `Settings`, add your API keys for Pexels, Unsplash, and Wallhaven to unlock their vast libraries.
 - **Enable Wallpaper Engine** (Optional):
     1. First, install Wallpaper Engine on Steam.
-    2. Get a [Steam Web API Key](https://steamcommunity.com/dev/apikey).
+    2. Get a [Steam Web API Key](https://steamcommunity.com/dev/apikey). `walltone-app` does not need one, so you can skip this and the next step there.
     3. In `Settings` → `Wallpaper Engine`, enter your API key.
     4. Set the paths for your Steam workshop folder (`~/.steam/steam/steamapps/workshop/content/431960`) and Wallpaper Engine assets folder (`~/.steam/steam/steamapps/common/wallpaper_engine/assets`).
 

@@ -360,7 +360,6 @@ fn images_and_videos_of_a_site() {
 fn kinds_of_workshop_wallpapers() {
     let mut window = Window::open("kinds", |_, _| ());
     let app = window.harness.state_mut();
-    app.keys.insert("apiKeys.wallpaperEngine", Ok(Some("key".into())));
     app.searches.insert(Provider::Workshop, Search::started(1));
     app.page = Page::Discover(Provider::Workshop);
     let one = |harness: &Harness<'static, App>, key: &str| {
@@ -428,7 +427,6 @@ fn workshop_downloads() {
         })
     };
     let app = window.harness.state_mut();
-    app.keys.insert("apiKeys.wallpaperEngine", Ok(Some("key".into())));
     app.searches.insert(Provider::Workshop, Search::started(1));
     app.page = Page::Discover(Provider::Workshop);
     let items = vec![item("42", "Old").as_ref().clone(), item("43", "Rain").as_ref().clone()];
