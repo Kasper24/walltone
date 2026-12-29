@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["walltone-app", "walltone-protocol", "walltone-runtime"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "GPL-3.0"
+
+[workspace.dependencies]
+walltone-protocol = { path = "walltone-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif", "rayon"] }
+dirs = "6"
+embed-manifest = "1.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Pixel code is unusably slow unoptimised, even while developing.
+[profile.dev]
+opt-level = 1
+# Enough for backtraces, and much faster to link.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2

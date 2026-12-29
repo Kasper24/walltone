@@ -1,0 +1,65 @@
+[package]
+name = "walltone-runtime"
+description = "Cross-platform wallpaper daemon for images, videos and shaders"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["video", "audio"]
+# Video wallpapers, decoded with FFmpeg.
+video = ["dep:ffmpeg-next"]
+# Sound for video wallpapers.
+audio = ["video", "dep:cpal"]
+
+[dependencies]
+walltone-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+dirs.workspace = true
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+interprocess = "2.2"
+bytemuck = { version = "1", features = ["derive"] }
+cpal = { version = "0.18", optional = true }
+fast_image_resize = { version = "6", features = ["image"] }
+ffmpeg-next = { version = "9.1", optional = true, default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
+pollster = "0.4"
+raw-window-handle = "0.6"
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "dx12", "metal"] }
+
+[build-dependencies]
+embed-manifest.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
+smithay-client-toolkit = { version = "0.21", default-features = false }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.14", features = ["allow-unsafe-code", "dl-libxcb", "randr", "shape"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+
+[[bin]]
+name = "walltone-runtime"
+path = "src/main.rs"

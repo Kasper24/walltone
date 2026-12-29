@@ -101,4 +101,8 @@ out/
 /playwright/.cache/
 
 # Nix
-result/
+result
+result-*
+
+# Rust
+target/

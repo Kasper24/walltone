@@ -1,0 +1,272 @@
+//! Uses the window like a person would, without a screen.
+
+use super::*;
+use crate::settings::UiTheme;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use std::fs;
+use std::sync::Once;
+
+/// Nothing here may touch the user's files, passwords or wallpaper.
+fn root() -> PathBuf {
+    static ONCE: Once = Once::new();
+    let root = std::env::temp_dir().join(format!("walltone-ui-{}", std::process::id()));
+    ONCE.call_once(|| {
+        fs::create_dir_all(&root).unwrap();
+        let runtime = root.join("walltone-runtime");
+        // thumbnail FROM TO --width 640
+        fs::write(&runtime, "#!/bin/sh\n[ \"$1\" = thumbnail ] && cp \"$2\" \"$3\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (name, value) in [
+            ("WALLTONE_RUNTIME_BIN", runtime),
+            ("WALLTONE_ENGINE_BIN", root.join("no-engine")),
+            ("WALLTONE_SOCKET", root.join("no-daemon")),
+            ("XDG_CACHE_HOME", root.join("cache")),
+            ("XDG_CONFIG_HOME", root.join("config")),
+            ("DBUS_SESSION_BUS_ADDRESS", root.join("no-bus")),
+        ] {
+            std::env::set_var(name, value);
+        }
+        fs::create_dir_all(root.join("cache/walltone/thumbnails")).unwrap();
+    });
+    root
+}
+
+struct Window {
+    harness: Harness<'static, App>,
+    config: PathBuf,
+}
+
+impl Window {
+    fn open(name: &str, change: impl FnOnce(&mut Settings, &Path)) -> Self {
+        let folder = root().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let config = folder.join("config.json");
+        let (store, mut settings, problem) = Store::open(config.clone());
+        assert_eq!(problem, None);
+        settings.app.restore_wallpaper_on_start = false;
+        change(&mut settings, &folder);
+        let harness =
+            Harness::builder().with_size(vec2(1240.0, 800.0)).build_eframe_like(store, settings);
+        Self { harness, config }
+    }
+
+    /// Draws until something is there. Most of the work happens on other threads.
+    fn wait(&mut self, what: &str, ready: impl Fn(&Harness<'static, App>) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready(&self.harness) {
+            if Instant::now() > deadline {
+                let nodes = self.harness.root().children_recursive();
+                let labels: Vec<_> =
+                    nodes.filter_map(|node| node.accesskit_node().label()).collect();
+                panic!("waited in vain for {what}, saw only {labels:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
+    }
+
+    fn wait_for(&mut self, label: &str) {
+        self.wait(label, |harness| harness.query_all_by_label(label).next().is_some());
+    }
+
+    fn click(&mut self, label: &str) {
+        self.wait_for(label);
+        self.harness.query_all_by_label(label).next().unwrap().click();
+        self.harness.step();
+        self.harness.step();
+    }
+
+    fn has(&self, label: &str) -> bool {
+        self.harness.query_all_by_label(label).next().is_some()
+    }
+
+    fn saved(&self) -> serde_json::Value {
+        fs::read(&self.config)
+            .map_or(serde_json::Value::Null, |text| serde_json::from_slice(&text).unwrap())
+    }
+}
+
+trait Build {
+    fn build_eframe_like(self, store: Store, settings: Settings) -> Harness<'static, App>;
+}
+
+impl Build for egui_kittest::HarnessBuilder<App> {
+    fn build_eframe_like(self, store: Store, settings: Settings) -> Harness<'static, App> {
+        let context = Context::default();
+        let app = App::new(&context, store, settings, None);
+        let mut ready = false;
+        let show = move |context: &Context, app: &mut App| {
+            if std::mem::replace(&mut ready, true) {
+                app.show(context);
+            } else {
+                // The harness has a context of its own. Fonts arrive with the next frame.
+                app.fonts = fonts::Fonts::new(context, None);
+                style::apply(context, app.settings.app.ui_theme);
+            }
+        };
+        let mut harness = self.build_state(show, app);
+        harness.step();
+        harness
+    }
+}
+
+#[cfg(unix)]
+fn pictures(folder: &Path) -> String {
+    let folder = folder.join("pictures");
+    fs::create_dir_all(&folder).unwrap();
+    for (name, color) in
+        [("Forest", [20, 90, 40]), ("Ocean", [20, 60, 150]), ("Desert", [200, 150, 90])]
+    {
+        let picture = image::RgbImage::from_fn(64, 36, |x, y| {
+            image::Rgb([
+                color[0],
+                color[1].saturating_add(x as u8),
+                color[2].saturating_add(y as u8),
+            ])
+        });
+        picture.save(folder.join(format!("{name}.png"))).unwrap();
+    }
+    folder.to_str().unwrap().into()
+}
+
+#[test]
+fn every_page_can_be_drawn() {
+    for theme in [UiTheme::Dark, UiTheme::Light] {
+        let mut window = Window::open("pages", |settings, _| settings.app.ui_theme = theme);
+        for kind in [Kind::Image, Kind::Video, Kind::Project, Kind::Shader] {
+            window.harness.state_mut().page = Page::Library(kind);
+            window.harness.run_steps(3);
+        }
+        // Without the ones that would really ask a server.
+        for provider in Provider::ALL.into_iter().filter(|p| p.key().is_some()) {
+            window.harness.state_mut().page = Page::Discover(provider);
+            window.wait_for("Get a key");
+        }
+        window.click("Slideshow");
+        window.wait_for("Change every");
+        window.click("Settings");
+        window.wait_for("API keys");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn finding_and_selecting_a_wallpaper() {
+    let mut window = Window::open("library", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.wait_for("Forest");
+    assert!(window.has("Ocean") && window.has("Desert"));
+    window.wait("thumbnails", |harness| harness.state().pictures.is_idle());
+
+    window.click("Ocean");
+    window.wait_for("Set wallpaper");
+    window.click("Colors");
+    window.wait("the theme", |harness| matches!(harness.state().theme.theme, Some(Ok(_))));
+    window.wait("swatches", |harness| harness.query_by_label_contains("base0F #").is_some());
+    window.click("Material");
+    window.wait("swatches", |harness| harness.query_by_label_contains("primary #").is_some());
+
+    window.harness.key_press(Key::Escape);
+    window.wait("the picture to fly back", |harness| !harness.state().viewer.open);
+    window.harness.run_steps(3);
+    assert!(!window.has("Set wallpaper"));
+
+    let search = window.harness.get_by_role(egui::accesskit::Role::TextInput);
+    search.focus();
+    window.harness.step();
+    window.harness.get_by_role(egui::accesskit::Role::TextInput).type_text("des");
+    window.harness.step();
+    window.harness.step();
+    assert!(window.has("Desert") && !window.has("Forest"));
+}
+
+#[test]
+fn settings_are_saved() {
+    let mut window = Window::open("settings", |_, _| ());
+    window.click("Settings");
+    // Tests start with it off.
+    for expected in [true, false] {
+        window.click("Bring the wallpaper back when Walltone opens");
+        window.harness.run_steps(3);
+        assert_eq!(window.saved()["app"]["restoreWallpaperOnStart"], expected);
+    }
+
+    let path = window.config.with_file_name("walls").to_str().unwrap().to_string();
+    let app = window.harness.state_mut();
+    app.picked(crate::events::Pick::ImageFolder, Path::new(&path));
+    window.harness.run_steps(3);
+    assert_eq!(window.saved()["wallpaperSources"]["imageFolders"][0], path);
+}
+
+#[test]
+fn problems_are_shown_and_can_be_closed() {
+    let mut window = Window::open("problems", |_, _| ());
+    window.harness.state_mut().handle(Event::Problem("Something broke.".into()));
+    window.harness.run_steps(2);
+    window.wait_for("Something broke.");
+    window.click("Dismiss");
+    assert!(!window.has("Something broke."));
+}
+
+#[test]
+fn search_results() {
+    let mut window = Window::open("search", |_, _| ());
+    let item = |id: &str| api::Item {
+        id: id.into(),
+        name: format!("Photo {id}"),
+        kind: api::Kind::Image,
+        thumbnail: "https://127.0.0.1:9/thumbnail".into(),
+        download: "https://127.0.0.1:9/full".into(),
+        page: "https://127.0.0.1:9/".into(),
+        size: Some((3840, 2160)),
+        author: Some("Someone".into()),
+        tags: Vec::new(),
+    };
+    let app = window.harness.state_mut();
+    app.page = Page::Discover(Provider::Unsplash);
+    app.keys.insert("apiKeys.unsplash", Ok(Some("key".into())));
+    // As if it had been asked for.
+    app.searches.insert(Provider::Unsplash, Search::started(7));
+    let page = api::Page { items: vec![item("a"), item("b"), item("a")], total: 2, next: None };
+    app.handle(Event::Searched(Provider::Unsplash, 6, Err("too late".into())));
+    app.handle(Event::Searched(Provider::Unsplash, 7, Ok(page)));
+    window.harness.run_steps(2);
+    assert!(window.has("Photo a") && window.has("Photo b") && window.has("2 results"));
+    window.click("Photo b");
+    window.wait_for("3840 × 2160, by Someone");
+
+    // Nothing listens there, which has to end in an explanation.
+    window.click("Download");
+    window.wait("an error", |harness| {
+        harness.query_by_label_contains("Could not download Photo b").is_some()
+    });
+    assert!(window.harness.state().downloads.is_empty());
+}
+
+#[test]
+fn workshop_downloads_ask_for_an_account() {
+    let mut window = Window::open("steam", |_, _| ());
+    let item = api::Item {
+        id: "1234567".into(),
+        name: "Rain".into(),
+        kind: api::Kind::Workshop,
+        thumbnail: String::new(),
+        download: String::new(),
+        page: String::new(),
+        size: None,
+        author: None,
+        tags: vec!["Scene".into()],
+    };
+    window.harness.state_mut().download(&Arc::new(item), Then::Show);
+    window.harness.run_steps(2);
+    window.wait_for("Log in to Steam");
+    window.click("Cancel");
+    window.harness.run_steps(2);
+    assert!(!window.has("Log in to Steam"));
+}

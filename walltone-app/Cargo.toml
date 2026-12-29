@@ -1,0 +1,42 @@
+[package]
+name = "walltone-app"
+description = "Wallpaper and theme manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+walltone-protocol.workspace = true
+ab_glyph = "0.2.32"
+dirs.workspace = true
+egui = { version = "0.33.3", default-features = false }
+image.workspace = true
+memmap2 = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+material-colors = "0.4.2"
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+ureq = { version = "3.6.1", features = ["json"] }
+sha1 = "0.11.0"
+rfd = "0.17.2"
+
+[build-dependencies]
+embed-manifest.workspace = true
+
+[dev-dependencies]
+egui_kittest = "0.33.3"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rustix = "1.1.7"
+secret-service = { version = "6", features = ["crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+# Remote desktops, virtual machines and some drivers have no usable OpenGL.
+eframe = { version = "0.33.3", default-features = false, features = ["wgpu"] }
+# The version that `eframe` uses, which leaves choosing what to draw with to us.
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+keyring = { version = "3", features = ["apple-native", "windows-native"] }

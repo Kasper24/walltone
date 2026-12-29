@@ -1,0 +1,353 @@
+//! Scenes and web pages made for Wallpaper Engine, which only
+//! `linux-wallpaperengine` can show.
+
+use crate::library::{Kind, Wallpaper};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use walltone_protocol::Scaling;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Options {
+    pub silent: bool,
+    pub volume: u32,
+    pub no_automute: bool,
+    pub no_audio_processing: bool,
+    pub fps: u32,
+    pub clamping: Clamping,
+    pub disable_mouse: bool,
+    pub disable_parallax: bool,
+    pub no_fullscreen_pause: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            silent: false,
+            volume: 100,
+            no_automute: false,
+            no_audio_processing: false,
+            fps: 24,
+            clamping: Clamping::default(),
+            disable_mouse: false,
+            disable_parallax: false,
+            no_fullscreen_pause: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Clamping {
+    #[default]
+    Clamp,
+    Border,
+    Repeat,
+}
+
+impl Clamping {
+    pub const ALL: [Self; 3] = [Self::Clamp, Self::Border, Self::Repeat];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clamp => "clamp",
+            Self::Border => "border",
+            Self::Repeat => "repeat",
+        }
+    }
+}
+
+/// What one output shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub output: String,
+    pub project: PathBuf,
+    /// The engine has a default of its own.
+    pub scaling: Option<Scaling>,
+    pub options: Options,
+}
+
+/// The scenes among the remembered wallpapers, except on the outputs in
+/// `without`.
+pub fn remembered(last: &Map<String, Value>, without: &[String]) -> Vec<Screen> {
+    last.iter()
+        .filter(|(output, _)| !without.contains(output))
+        .filter_map(|(output, saved)| {
+            let project = PathBuf::from(saved["applyPath"].as_str()?);
+            if saved["type"] != Kind::Project.name()
+                || Wallpaper::from_project(&project).ok()?.source().is_some()
+            {
+                return None;
+            }
+            let monitors = saved["monitors"].as_array().into_iter().flatten();
+            let scaling = monitors
+                .filter(|monitor| monitor["id"] == **output)
+                .find_map(|monitor| monitor["scalingMethod"].as_str());
+            Some(Screen {
+                output: output.clone(),
+                project,
+                scaling: scaling.filter(|name| *name != "default").and_then(Scaling::parse),
+                options: serde_json::from_value(saved["wallpaperEngineOptions"].clone())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// `WALLTONE_ENGINE_BIN`, or whatever is in `PATH`.
+fn binary() -> PathBuf {
+    std::env::var_os("WALLTONE_ENGINE_BIN")
+        .map_or_else(|| "linux-wallpaperengine".into(), PathBuf::from)
+}
+
+fn arguments(screens: &[&Screen], assets: &Path) -> Vec<String> {
+    let mut arguments = Vec::new();
+    for screen in screens {
+        let scaling = screen.scaling.map_or("default", Scaling::name);
+        let project = screen.project.to_string_lossy().into_owned();
+        for (name, value) in [
+            ("--screen-root", screen.output.as_str()),
+            ("--bg", &project),
+            ("--scaling", scaling),
+            ("--clamp", screen.options.clamping.name()),
+        ] {
+            arguments.extend([name.to_string(), value.to_string()]);
+        }
+    }
+    arguments.extend(["--assets-dir".into(), assets.to_string_lossy().into_owned()]);
+    let Some(options) = screens.first().map(|screen| &screen.options) else { return arguments };
+    if options.silent {
+        arguments.push("--silent".into());
+    } else {
+        arguments.extend(["--volume".into(), options.volume.to_string()]);
+    }
+    arguments.extend(["--fps".into(), options.fps.to_string()]);
+    for (enabled, name) in [
+        (options.no_automute, "--noautomute"),
+        (options.no_audio_processing, "--no-audio-processing"),
+        (options.disable_mouse, "--disable-mouse"),
+        (options.disable_parallax, "--disable-parallax"),
+        (options.no_fullscreen_pause, "--no-fullscreen-pause"),
+    ] {
+        if enabled {
+            arguments.push(name.into());
+        }
+    }
+    arguments
+}
+
+fn assets(folder: &str) -> Result<PathBuf, String> {
+    let path = crate::library::expand_home(folder);
+    if folder.is_empty() {
+        return Err("Set the Wallpaper Engine assets folder in the settings first.".into());
+    }
+    if !path.is_dir() {
+        return Err(format!("The Wallpaper Engine assets folder {folder} does not exist."));
+    }
+    Ok(path)
+}
+
+fn missing(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return "linux-wallpaperengine is needed for this kind of wallpaper, but is not installed."
+            .into();
+    }
+    format!("Could not start linux-wallpaperengine: {error}")
+}
+
+/// Shows exactly these scenes, replacing the ones from before.
+pub fn show(screens: &[Screen], assets_folder: &str) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return if screens.is_empty() {
+            Ok(())
+        } else {
+            Err("Scenes and web pages from Wallpaper Engine can only be shown on Linux.".into())
+        };
+    }
+    if screens.is_empty() {
+        stop();
+        return Ok(());
+    }
+    let assets = assets(assets_folder)?;
+    // One process shows several outputs, but with the same options for all.
+    let mut groups: Vec<Vec<&Screen>> = Vec::new();
+    for screen in screens {
+        match groups.iter_mut().find(|group| group[0].options == screen.options) {
+            Some(group) => group.push(screen),
+            None => groups.push(vec![screen]),
+        }
+    }
+    stop();
+    for group in groups {
+        let mut command = Command::new(binary());
+        command.args(arguments(&group, &assets)).stdin(Stdio::null());
+        // It writes a lot, which nobody would read.
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        // Outlive this program.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|e| missing(&e))?;
+        // Bad scenes and arguments make it quit right away.
+        if let Some(status) = wait(&mut child, Duration::from_millis(1500)) {
+            return Err(format!("linux-wallpaperengine stopped immediately ({status})."));
+        }
+        // Collects the process once it ends.
+        std::thread::spawn(move || child.wait());
+    }
+    Ok(())
+}
+
+fn wait(child: &mut Child, time: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + time;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => return None,
+        }
+    }
+}
+
+/// Renders a scene to a PNG, which briefly opens a window.
+pub fn preview(project: &Path, assets_folder: &str, file: &Path) -> Result<(), String> {
+    let assets = assets(assets_folder)?;
+    let _ = std::fs::remove_file(file);
+    let mut child = Command::new(binary())
+        .args(["--silent", "--fps", "1", "--assets-dir"])
+        .arg(assets)
+        .args(["--window", "0x0x1280x720", "--screenshot"])
+        .arg(file)
+        .arg(project)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| missing(&e))?;
+    // Some versions quit after the picture was taken and others go on forever.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut last_size = 0;
+    loop {
+        let ended = wait(&mut child, Duration::from_millis(250)).is_some();
+        let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
+        if ended || (size > 0 && size == last_size) || Instant::now() > deadline {
+            break;
+        }
+        last_size = size;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    if std::fs::metadata(file).is_ok_and(|metadata| metadata.len() > 0) {
+        Ok(())
+    } else {
+        Err("linux-wallpaperengine could not take a picture of the scene.".into())
+    }
+}
+
+/// Whether scenes are being shown.
+pub fn is_running() -> bool {
+    !running().is_empty()
+}
+
+/// Ends all scenes, including those that another program has started.
+pub fn stop() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{kill_process, Signal};
+        for signal in [Signal::TERM, Signal::KILL] {
+            for pid in running() {
+                let _ = kill_process(pid, signal);
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while is_running() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn running() -> Vec<rustix::process::Pid> {
+    let binary = binary();
+    let Some(name) = binary.file_name().map(|name| name.as_encoded_bytes().to_vec()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|pid: &i32| {
+            // The program itself, not something that merely mentions it. Those
+            // that have ended have no arguments any more.
+            let Ok(line) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+            let program = line.split(|byte| *byte == 0).next().unwrap_or_default();
+            let program = program.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
+            let wrapped = [b".", name.as_slice(), b"-wrapped"].concat();
+            program == name || program == wrapped
+        })
+        .filter_map(rustix::process::Pid::from_raw)
+        .collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn running() -> Vec<()> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn remembers_what_the_electron_app_saved() {
+        let root = std::env::temp_dir().join(format!("walltone-engine-{}", std::process::id()));
+        for (id, kind) in [("1", "scene"), ("2", "video")] {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            let project = format!(r#"{{"type":"{kind}","file":"a","preview":"b"}}"#);
+            std::fs::write(root.join(id).join("project.json"), project).unwrap();
+        }
+        let saved = |id: &str, output: &str, scaling: &str| {
+            json!({
+                "type": "wallpaper-engine", "id": id, "applyPath": root.join(id),
+                "monitors": [{ "id": "other", "scalingMethod": "fit" },
+                             { "id": output, "scalingMethod": scaling }],
+                "wallpaperEngineOptions": { "volume": 30, "clamping": "repeat" }
+            })
+        };
+        let last = json!({
+            "DP-1": saved("1", "DP-1", "stretch"),
+            "DP-2": saved("1", "DP-2", "default"),
+            "DP-3": saved("2", "DP-3", "fit"),
+            "DP-4": { "type": "image", "applyPath": "/a.png" },
+            "DP-5": saved("missing", "DP-5", "fit"),
+        });
+        let last = last.as_object().unwrap();
+        let screens = remembered(last, &[]);
+        assert_eq!(screens.len(), 2);
+        assert_eq!(screens[0].scaling, Some(Scaling::Stretch));
+        assert_eq!(screens[1].scaling, None);
+        assert_eq!(screens[0].options.volume, 30);
+        assert_eq!(screens[0].options.fps, 24);
+        assert_eq!(remembered(last, &["DP-1".into()]).len(), 1);
+
+        let line = arguments(&screens.iter().collect::<Vec<_>>(), Path::new("/assets")).join(" ");
+        let project = root.join("1");
+        let project = project.display();
+        assert_eq!(
+            line,
+            format!(
+                "--screen-root DP-1 --bg {project} --scaling stretch --clamp repeat \
+                 --screen-root DP-2 --bg {project} --scaling default --clamp repeat \
+                 --assets-dir /assets --volume 30 --fps 24"
+            )
+        );
+        let mut muted = screens.into_iter().next().unwrap();
+        muted.options.silent = true;
+        let line = arguments(&[&muted], Path::new("/assets"));
+        assert!(line.contains(&"--silent".into()) && !line.contains(&"--volume".into()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
