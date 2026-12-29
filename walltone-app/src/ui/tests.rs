@@ -160,7 +160,7 @@ fn every_page_can_be_drawn() {
         window.click("Slideshow");
         window.wait_for("Change every");
         window.click("Settings");
-        window.wait_for("API keys");
+        window.wait_for("Accounts");
     }
 }
 
@@ -463,4 +463,50 @@ fn workshop_downloads() {
     let search = &window.harness.state().searches[&Provider::Workshop];
     assert_eq!(search.chosen()["features"], ["HDR"]);
     assert!(!window.harness.state().viewer.open);
+}
+
+#[test]
+fn logging_in_with_a_phone() {
+    use crate::steam::login::{Account, Step};
+    let mut window = Window::open("login", |_, _| ());
+    window.harness.state_mut().page = Page::Settings(Part::Keys);
+    window.wait_for("Log in to Steam");
+    window.click("Log in to Steam");
+    // Nobody can be reached from here.
+    window.wait_for("Get a new code");
+    window.wait("the reason", |h| h.query_by_label_contains("Could not reach Steam").is_some());
+
+    // As if somebody could.
+    let show = |window: &mut Window, step| {
+        let app = window.harness.state_mut();
+        app.handle(Event::LoginStep(api::Stop::default(), step));
+        window.harness.run_steps(3);
+    };
+    show(&mut window, Step::Code("https://s.team/q/1/1234567890123456789".into()));
+    assert!(window.has("Code to scan") && !window.has("Get a new code"));
+    show(&mut window, Step::Scanned);
+    assert!(window.has("Now confirm it on your phone.") && !window.has("Code to scan"));
+
+    let account = Account { name: "somebody".into(), token: "t0ken".into() };
+    let result = Ok((account, Some("It is full.".into())));
+    window.harness.state_mut().handle(Event::LoggedIn(api::Stop::default(), result));
+    window.wait_for("Log out");
+    assert!(window.has("somebody") && window.harness.state().scan.is_none());
+    window.wait("a warning", |h| h.query_by_label_contains("It is full.").is_some());
+
+    window.click("Log out");
+    window.wait_for("Log in to Steam");
+    assert_eq!(window.harness.state().account(), None);
+
+    // A code that comes after it was closed does not open it again.
+    window.click("Log in to Steam");
+    window.wait_for("Get a new code");
+    window.click("Cancel");
+    window.harness.run_steps(3);
+    let stop = api::Stop::default();
+    stop.set();
+    let late = Event::LoginStep(stop, Step::Scanned);
+    window.harness.state_mut().handle(late);
+    window.harness.run_steps(3);
+    assert!(!window.has("Cancel"));
 }

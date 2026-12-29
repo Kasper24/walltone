@@ -10,6 +10,7 @@ pub mod kind {
     pub const ANSWER: u32 = 147;
     pub const CALL: u32 = 151;
     pub const HEARTBEAT: u32 = 703;
+    pub const LOG_OFF: u32 = 706;
     pub const LOGGED_ON: u32 = 751;
     pub const LOGGED_OFF: u32 = 757;
     pub const LOG_ON: u32 = 5514;
@@ -66,16 +67,102 @@ pub struct LogOn {
     pub version: u32,
     #[prost(uint32, tag = "7")]
     pub system: u32,
+    /// Whether the token stays good afterwards.
+    #[prost(bool, tag = "8")]
+    pub remember: bool,
+    /// Tells apart those who use the same account behind the same address.
+    #[prost(message, optional, tag = "11")]
+    pub place: Option<Place>,
     #[prost(string, tag = "50")]
     pub account: String,
     #[prost(string, tag = "80")]
     pub guest: String,
+    #[prost(string, tag = "108")]
+    pub token: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Place {
+    #[prost(fixed32, optional, tag = "1")]
+    pub number: Option<u32>,
 }
 
 #[derive(Clone, PartialEq, Message)]
 pub struct LoggedOn {
     #[prost(int32, optional, tag = "1")]
     pub result: Option<i32>,
+}
+
+// ---- logging in ---------------------------------------------------------
+
+/// `Authentication.BeginAuthSessionViaQR`
+#[derive(Clone, PartialEq, Message)]
+pub struct BeginLogin {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(int32, tag = "2")]
+    pub platform: i32,
+    #[prost(message, optional, tag = "3")]
+    pub device: Option<Device>,
+    #[prost(string, tag = "4")]
+    pub website: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Device {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(int32, tag = "2")]
+    pub platform: i32,
+    #[prost(int32, tag = "3")]
+    pub system: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct LoginBegun {
+    #[prost(uint64, tag = "1")]
+    pub client: u64,
+    /// An address for the phone.
+    #[prost(string, tag = "2")]
+    pub code: String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub request: Vec<u8>,
+    /// Seconds between questions.
+    #[prost(float, tag = "4")]
+    pub interval: f32,
+}
+
+/// `Authentication.PollAuthSessionStatus`
+#[derive(Clone, PartialEq, Message)]
+pub struct PollLogin {
+    #[prost(uint64, tag = "1")]
+    pub client: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub request: Vec<u8>,
+}
+
+/// Empty for as long as nothing happens.
+#[derive(Clone, PartialEq, Message)]
+pub struct LoginStatus {
+    #[prost(uint64, tag = "1")]
+    pub client: u64,
+    #[prost(string, tag = "2")]
+    pub code: String,
+    #[prost(string, tag = "3")]
+    pub token: String,
+    #[prost(bool, tag = "5")]
+    pub scanned: bool,
+    #[prost(string, tag = "6")]
+    pub account: String,
+}
+
+/// `Authentication.RevokeToken`
+#[derive(Clone, PartialEq, Message)]
+pub struct Revoke {
+    #[prost(string, tag = "1")]
+    pub token: String,
+    #[prost(int32, optional, tag = "2")]
+    pub action: Option<i32>,
 }
 
 // ---- the workshop -------------------------------------------------------

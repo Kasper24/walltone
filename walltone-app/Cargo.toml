@@ -20,9 +20,11 @@ material-colors = "0.4.2"
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 ureq = { version = "3.6.1", features = ["json"] }
 # Steam speaks Protocol Buffers over WebSockets.
+base64 = "0.23"
 flate2 = "1.2"
 prost = "0.14"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+qrcode = { version = "0.15", default-features = false }
 sha1 = "0.11.0"
 rfd = "0.17.2"
 

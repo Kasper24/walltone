@@ -6,7 +6,7 @@ mod unsplash;
 mod wallhaven;
 mod workshop;
 
-use crate::steam::Steam;
+use crate::steam::{login, Steam};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -350,6 +350,24 @@ impl Default for Http {
 }
 
 impl Http {
+    /// Blocks until somebody has scanned a code, which is given to `progress`.
+    pub fn log_in(
+        &self,
+        stop: &Stop,
+        progress: &mut dyn FnMut(login::Step),
+    ) -> Result<login::Account, Problem> {
+        let account = login::log_in(&self.agent, stop, progress)?;
+        // Steam may be out of reach for a moment, which says nothing about the login.
+        match crate::steam::greet(&self.agent, &account) {
+            Ok(()) | Err(Problem::Other(_)) => Ok(account),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    pub fn log_out(&self, account: &login::Account) -> Result<(), String> {
+        login::log_out(&self.agent, account)
+    }
+
     /// A small file, such as a thumbnail.
     pub fn bytes(&self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
         let mut response = self.agent.get(url).call().map_err(|e| e.to_string())?;

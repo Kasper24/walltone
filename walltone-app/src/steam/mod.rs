@@ -4,17 +4,20 @@
 //! Valve does not document any of this. The names of messages and their numbers
 //! are those of <https://github.com/SteamDatabase/Protobufs>.
 
+pub mod login;
 pub mod messages;
 
+use crate::api::Problem;
 use flate2::read::GzDecoder;
-use messages::{kind, Header, Hello, LogOn, LoggedOn, Multi, PROTOCOL};
+use login::Account;
+use messages::{kind, Header, Hello, LogOn, LoggedOn, Multi, Place, PROTOCOL};
 use prost::Message;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message as Frame, WebSocket};
 
@@ -32,6 +35,10 @@ const HAS_HEADER: u32 = 0x8000_0000;
 const LARGEST: u64 = 64 << 20;
 /// Somebody without an account: the public universe, and an anonymous user.
 const GUEST: u64 = 1 << 56 | 10 << 52;
+/// Somebody with an account, before Steam has said which one it is.
+const SOMEBODY: u64 = 1 << 56 | 1 << 52 | 1 << 32;
+/// Some Linux.
+const SYSTEM: u32 = 203;
 
 /// A connection that is made when it is needed, and shared by all clones.
 #[derive(Clone, Default)]
@@ -66,7 +73,7 @@ impl Steam {
         method: &str,
         request: &impl Message,
     ) -> Result<T, String> {
-        self.call_with(|| connect(http), method, request).map_err(Failure::into_text)
+        self.call_with(|| connect(http, None), method, request).map_err(Failure::into_text)
     }
 
     fn call_with<T: Message + Default>(
@@ -95,7 +102,20 @@ impl Steam {
     }
 }
 
-fn connect(http: &ureq::Agent) -> Result<Connection, Failure> {
+/// Finds out whether Steam lets this account in.
+pub fn greet(http: &ureq::Agent, account: &Account) -> Result<(), Problem> {
+    let mut connection = connect(http, Some(account)).map_err(|failure| match failure {
+        Failure::Lost(_) => Problem::Other(failure.into_text()),
+        Failure::Refused(why) => Problem::Login(why),
+    })?;
+    let header = connection.header();
+    let _ = connection.send(kind::LOG_OFF, &header, &());
+    let _ = connection.socket.close(None);
+    Ok(())
+}
+
+/// As a guest if there is no account.
+fn connect(http: &ureq::Agent, account: Option<&Account>) -> Result<Connection, Failure> {
     let list: Value = http
         .get(SERVERS)
         .call()
@@ -103,9 +123,9 @@ fn connect(http: &ureq::Agent) -> Result<Connection, Failure> {
         .map_err(Failure::lost)?;
     let mut last = Failure::lost("it did not name any servers");
     for server in servers(&list).take(TRIES) {
-        match open(&format!("wss://{server}/cmsocket/"), server) {
-            Ok(connection) => return Ok(connection),
-            Err(failure) => last = failure,
+        match open(&format!("wss://{server}/cmsocket/"), server, account) {
+            Err(Failure::Lost(error)) => last = Failure::Lost(error),
+            result => return result,
         }
     }
     Err(last)
@@ -118,7 +138,7 @@ fn servers(list: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|server| server["endpoint"].as_str())
 }
 
-fn open(url: &str, server: &str) -> Result<Connection, Failure> {
+fn open(url: &str, server: &str, account: Option<&Account>) -> Result<Connection, Failure> {
     let mut last = Failure::lost("its address is unknown");
     for address in server.to_socket_addrs().map_err(Failure::lost)? {
         let stream = match TcpStream::connect_timeout(&address, PATIENCE / 2) {
@@ -136,12 +156,12 @@ fn open(url: &str, server: &str) -> Result<Connection, Failure> {
         let mut connection = Connection {
             socket,
             waiting: VecDeque::new(),
-            steam_id: GUEST,
+            steam_id: if account.is_some() { SOMEBODY } else { GUEST },
             session: 0,
             jobs: 0,
             used: Instant::now(),
         };
-        connection.enter()?;
+        connection.enter(account)?;
         return Ok(connection);
     }
     Err(last)
@@ -166,23 +186,32 @@ struct Received {
 }
 
 impl Connection {
-    /// Introduces us, as somebody without an account.
-    fn enter(&mut self) -> Result<(), Failure> {
+    /// Introduces us.
+    fn enter(&mut self, account: Option<&Account>) -> Result<(), Failure> {
         self.send(kind::HELLO, &Header::default(), &Hello { protocol: PROTOCOL })?;
-        let guest = LogOn {
-            protocol: PROTOCOL,
-            version: 1771,
-            // Some Linux.
-            system: 203,
-            account: "anonymous".into(),
-            guest: "anonymous".into(),
-        };
+        let mut who =
+            LogOn { protocol: PROTOCOL, version: 1771, system: SYSTEM, ..LogOn::default() };
+        if let Some(Account { name, token }) = account {
+            (who.account, who.token, who.remember) = (name.clone(), token.clone(), true);
+            // Steam's own program would be thrown out if it had the same number.
+            let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            let number = time.map_or(1, |time| time.subsec_nanos());
+            who.place = Some(Place { number: Some(number) });
+        } else {
+            (who.account, who.guest) = ("anonymous".into(), "anonymous".into());
+        }
         let header = Header { steam_id: self.steam_id, ..Header::default() };
-        self.send(kind::LOG_ON, &header, &guest)?;
+        self.send(kind::LOG_ON, &header, &who)?;
         let answer = self.wait(|received| received.kind == kind::LOGGED_ON)?;
         let LoggedOn { result } = decode(&answer.body)?;
-        // One that is too busy says so here, but others are not.
-        check(result, "").map_err(|failure| Failure::Lost(failure.into_text()))?;
+        match result {
+            // A wrong token, or one that was revoked or has expired.
+            Some(5 | 15 | 26 | 27 | 63 | 65 | 85) if account.is_some() => {
+                return Err(Failure::Refused("Steam wants you to log in again.".into()));
+            }
+            // One that is too busy says so here, but others are not.
+            _ => check(result, "").map_err(|failure| Failure::Lost(failure.into_text()))?,
+        }
         self.session = answer.header.session;
         self.steam_id = answer.header.steam_id;
         Ok(())
@@ -195,23 +224,20 @@ impl Connection {
     ) -> Result<T, Failure> {
         self.jobs += 1;
         let job = self.jobs;
-        let header = Header {
-            steam_id: self.steam_id,
-            session: self.session,
-            job,
-            method: method.into(),
-            realm: 1,
-            ..Header::default()
-        };
+        let header = Header { job, method: method.into(), realm: 1, ..self.header() };
         self.send(kind::CALL, &header, request)?;
         let answer =
             self.wait(|received| received.kind == kind::ANSWER && received.header.answers == job)?;
         self.used = Instant::now();
         // It is only there to say that nothing has happened.
-        let alive = Header { steam_id: self.steam_id, session: self.session, ..Header::default() };
+        let alive = self.header();
         let _ = self.send(kind::HEARTBEAT, &alive, &());
         check(answer.header.result, &answer.header.error)?;
         decode(&answer.body)
+    }
+
+    fn header(&self) -> Header {
+        Header { steam_id: self.steam_id, session: self.session, ..Header::default() }
     }
 
     fn send(&mut self, kind: u32, header: &Header, body: &impl Message) -> Result<(), Failure> {
@@ -397,7 +423,7 @@ mod tests {
     fn ask(steam: &Steam, address: &str, visits: &AtomicUsize) -> Result<u32, Failure> {
         let connect = || {
             visits.fetch_add(1, Ordering::Relaxed);
-            open(&format!("ws://{address}/cmsocket/"), address)
+            open(&format!("ws://{address}/cmsocket/"), address, None)
         };
         let request = QueryFiles { text: "rain".into(), ..QueryFiles::default() };
         steam

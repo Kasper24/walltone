@@ -9,6 +9,7 @@ mod grid;
 #[rustfmt::skip]
 mod icons;
 mod library;
+mod login;
 mod movie;
 mod pictures;
 mod settings;
@@ -114,6 +115,8 @@ pub struct App {
     /// A workshop item that waits for the user to log in.
     steam: Option<SteamRequest>,
     login: Login,
+    /// Somebody is scanning a code with their phone.
+    scan: Option<login::Dialog>,
     /// Something may have been subscribed to in Steam, which is not here yet.
     visited_steam: bool,
     slideshow: Slideshow,
@@ -183,6 +186,7 @@ impl App {
             downloads: HashMap::new(),
             steam: None,
             login: Login::default(),
+            scan: None,
             visited_steam: false,
             slideshow: Slideshow::default(),
             autostart: crate::autostart::is_enabled(),
@@ -283,6 +287,8 @@ impl App {
                 let searches = self.searches.iter_mut();
                 searches.filter(|(p, _)| p.key() == Some(name)).for_each(|(_, s)| s.reset());
             }
+            Event::LoginStep(stop, step) => self.login_step(&stop, step),
+            Event::LoggedIn(stop, result) => self.logged_in(&stop, result),
             Event::KeySaved(_, Ok(())) => self.toast(false, "API key saved."),
             Event::KeySaved(name, Err(error)) => {
                 self.keys.remove(name);
@@ -452,6 +458,7 @@ impl App {
         self.show_dock(context);
         self.show_viewer(context);
         self.steam_dialog(context);
+        self.login_dialog(context);
         self.show_toasts(context);
 
         self.pictures.end();

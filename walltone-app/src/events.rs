@@ -2,6 +2,7 @@
 
 use crate::api::{self, Provider};
 use crate::library::{Found, Kind};
+use crate::steam::login::{Account, Step};
 use crate::theme::Theme;
 use crate::ui::viewer::{Ask, Mixer, Rendered};
 use serde_json::{Map, Value};
@@ -27,6 +28,9 @@ pub enum Event {
     Progress(String, Option<f32>),
     Downloaded(String, Result<PathBuf, api::Problem>),
     Key(&'static str, Result<Option<String>, String>),
+    LoginStep(api::Stop, Step),
+    /// Also has the reason if it could not be saved.
+    LoggedIn(api::Stop, Result<(Account, Option<String>), api::Problem>),
     KeySaved(&'static str, Result<(), String>),
     Picked(Pick, PathBuf),
     Problem(String),

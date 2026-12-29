@@ -1,4 +1,4 @@
-//! API keys, kept in the system's password store. The Electron app used the
+//! API keys and the login for Steam, kept in the system's password store. The Electron app used the
 //! `keytar` package for this, and both can read what the other has saved.
 
 const SERVICE: &str = "walltone";
@@ -27,7 +27,7 @@ mod backend {
 
     fn connect() -> Result<SecretService<'static>, String> {
         SecretService::connect(EncryptionType::Dh).map_err(|e| {
-            format!("There is no password store to keep API keys in, such as GNOME Keyring or KeePassXC: {e}")
+            format!("There is no password store, such as GNOME Keyring or KeePassXC: {e}")
         })
     }
 

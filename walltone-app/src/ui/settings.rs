@@ -29,7 +29,7 @@ impl Part {
             Self::General => "General",
             Self::Playback => "Playback",
             Self::Folders => "Folders",
-            Self::Keys => "API keys",
+            Self::Keys => "Accounts",
             Self::Templates => "Theme templates",
             Self::Colors => "Theme colors",
         }
@@ -63,7 +63,11 @@ impl App {
                 }),
                 Part::Playback => self.playback(ui),
                 Part::Folders => self.folders(ui),
-                Part::Keys => self.api_keys(ui),
+                Part::Keys => {
+                    self.account_card(ui);
+                    ui.add_space(14.0);
+                    self.api_keys(ui);
+                }
                 Part::Templates => self.theme_output(ui),
                 Part::Colors => self.theme_generation(ui),
             }
@@ -222,7 +226,7 @@ impl App {
             }
             let account = &mut self.settings.desktop.steam_account;
             if !account.is_empty() {
-                row(ui, "Steam account", |ui| {
+                row(ui, "steamcmd account", |ui| {
                     ui.label(account.as_str());
                     let about = "The next download from the workshop asks for a name again";
                     if ui.button("Use another").on_hover_text(about).clicked() {
