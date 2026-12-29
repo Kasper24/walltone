@@ -1,5 +1,6 @@
 //! Wallpapers from the internet.
 
+use super::details;
 use super::grid::{self, Card, Options};
 use super::pictures::Origin;
 use super::settings::Part;
@@ -7,6 +8,7 @@ use super::style;
 use super::{icons, App, Page, Selection};
 use crate::api::{Chosen, Filter, Input, Item, Kind, Provider, Query};
 use crate::events::Event;
+use crate::library;
 use egui::Ui;
 use std::sync::Arc;
 
@@ -30,6 +32,11 @@ impl Search {
     #[cfg(test)]
     pub fn started(serial: u64) -> Self {
         Self { serial, started: true, loading: true, ..Self::default() }
+    }
+
+    #[cfg(all(test, unix))]
+    pub fn chosen(&self) -> &Chosen {
+        &self.chosen
     }
 
     pub fn items(&self) -> &[(Arc<Item>, Arc<str>)] {
@@ -80,6 +87,8 @@ impl App {
             search.next = None;
             search.total = 0;
             search.query = Query { text: search.text.clone(), page, chosen: search.chosen.clone() };
+            provider.adapt(&mut search.query);
+            search.chosen.clone_from(&search.query.chosen);
         } else {
             search.query.page = page;
         }
@@ -107,6 +116,7 @@ impl App {
             .filters()
             .iter()
             .filter(|filter| !matches!(filter.input, Input::Order(_)))
+            .filter(|filter| !provider.quick().contains(&filter.key))
             .filter_map(|filter| search.chosen.get(filter.key))
             .map(Vec::len)
             .sum();
@@ -170,7 +180,17 @@ impl App {
         if !self.searches.get(&provider).is_some_and(|search| search.started) {
             self.search(provider, 1);
         }
+        // To know what is here already.
+        if provider == Provider::Workshop
+            && !self.shelves.get(&library::Kind::Project).is_some_and(|shelf| shelf.scanned)
+        {
+            self.scan(library::Kind::Project);
+        }
         let Some(search) = self.searches.get_mut(&provider) else { return };
+        if quick_filters(ui, provider, &mut search.chosen) {
+            self.search(provider, 1);
+        }
+        let Some(search) = self.searches.get(&provider) else { return };
 
         let mut more = None;
         if let Some(error) = &search.error {
@@ -198,7 +218,10 @@ impl App {
                 size: desktop.thumbnail_size,
                 arrangement: desktop.arrangement,
                 away: self.viewer.away(),
+                squares: provider == Provider::Workshop,
             };
+            let projects = self.shelves.get(&library::Kind::Project);
+            let downloads = &self.downloads;
             let clicked = grid::show(
                 ui,
                 provider.title(),
@@ -207,6 +230,8 @@ impl App {
                 items.len(),
                 |index| {
                     let (item, thumbnail) = &items[index];
+                    let owned = item.kind == Kind::Workshop
+                        && projects.is_some_and(|shelf| shelf.find(&item.id).is_some());
                     Card {
                         origin: Origin::Remote(Arc::clone(thumbnail)),
                         name: &item.name,
@@ -225,8 +250,15 @@ impl App {
                             }
                             Kind::Image => None,
                         },
-                        note: item.size.map_or(String::new(), |(w, h)| format!("{w} × {h}")),
+                        note: match (&item.facts, item.size) {
+                            _ if owned => "In your library".into(),
+                            (Some(facts), _) => details::in_short(facts),
+                            (None, Some((width, height))) => format!("{width} × {height}"),
+                            (None, None) => String::new(),
+                        },
                         active: false,
+                        owned,
+                        arriving: downloads.get(&item.id).map(|download| download.progress),
                     }
                 },
             );
@@ -248,6 +280,18 @@ impl App {
         }
     }
 
+    /// Everything in the workshop with a certain tag.
+    pub fn look_for(&mut self, tag: &str) {
+        let Some(filter) = crate::api::filter_of(tag) else { return };
+        let search = self.searches.entry(Provider::Workshop).or_default();
+        let mature = search.chosen.remove("mature");
+        search.text.clear();
+        search.chosen = Chosen::from([(filter.key, vec![tag.into()])]);
+        search.chosen.extend(mature.map(|value| ("mature", value)));
+        self.viewer.open = false;
+        self.search(Provider::Workshop, 1);
+    }
+
     pub fn load_key(&mut self, name: &'static str) {
         if self.loading_keys.insert(name) {
             self.jobs.run(move |_| Event::Key(name, crate::keys::get(name)));
@@ -263,7 +307,11 @@ impl App {
     ) {
         let title = format!("{} needs an API key", provider.title());
         let text = error.unwrap_or_else(|| {
-            "Keys are free. Create one on their site, then paste it here.".into()
+            let more = match provider {
+                Provider::Workshop => " It asks for a domain name, but \"localhost\" will do.",
+                _ => "",
+            };
+            format!("Keys are free. Create one on their site, then paste it here.{more}")
         });
         style::empty(ui, icons::KEY_ROUND, &title, &text, |ui| {
             style::centered_row(ui, "key", 40.0, |ui| {
@@ -318,6 +366,46 @@ impl App {
     }
 }
 
+/// What most people want to choose from, without having to open anything.
+fn quick_filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) -> bool {
+    let keys = provider.quick();
+    if keys.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for filter in provider.filters().iter().filter(|filter| keys.contains(&filter.key)) {
+            let Input::One(all) = filter.input else { continue };
+            let now = chosen.get(filter.key).and_then(|values| values.first());
+            let mut current = all.iter().copied().find(|value| now.is_some_and(|now| now == value));
+            let mut options = vec![(None, "", "All")];
+            options.extend(all.iter().map(|value| (Some(*value), "", *value)));
+            // A few fill a box, and many have to scroll.
+            let done = if all.len() < 6 {
+                style::segmented(
+                    ui,
+                    filter.key,
+                    &mut current,
+                    &options,
+                    64.0 * options.len() as f32,
+                )
+            } else {
+                style::scrolling(ui, filter.key, |ui| {
+                    style::pills(ui, filter.key, &mut current, &options)
+                })
+            };
+            if done {
+                chosen.remove(filter.key);
+                chosen.extend(current.map(|value| (filter.key, vec![value.into()])));
+                changed = true;
+            }
+        }
+    });
+    ui.add_space(10.0);
+    changed
+}
+
 fn order(
     ui: &mut Ui,
     filter: &Filter,
@@ -341,7 +429,8 @@ fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
         chosen.clear();
     }
     egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
-        for filter in provider.filters() {
+        let quick = provider.quick();
+        for filter in provider.filters().iter().filter(|filter| !quick.contains(&filter.key)) {
             let values = chosen.entry(filter.key).or_default();
             match filter.input {
                 Input::Order(_) => {}
@@ -370,6 +459,20 @@ fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
                         }
                         ui.label(filter.title);
                     });
+                }
+                Input::One(options) if options.len() > 9 => {
+                    let now = values.first();
+                    let mut current =
+                        options.iter().copied().find(|option| now.is_some_and(|now| now == option));
+                    let all: Vec<_> =
+                        std::iter::once(None).chain(options.iter().copied().map(Some)).collect();
+                    let name = |option: Option<&str>| option.map_or("Any".into(), style::title);
+                    let changed = style::row(ui, filter.title, |ui| {
+                        style::choice(ui, filter.key, &mut current, &all, name)
+                    });
+                    if changed {
+                        *values = current.into_iter().map(Into::into).collect();
+                    }
                 }
                 Input::One(options) => {
                     ui.label(style::bold(filter.title, 14.0));
@@ -404,7 +507,7 @@ fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
 }
 
 /// `1234567` becomes `1 234 567`.
-fn thousands(number: u64) -> String {
+pub fn thousands(number: u64) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {

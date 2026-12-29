@@ -28,8 +28,10 @@ embed-manifest.workspace = true
 [dev-dependencies]
 egui_kittest = "0.33.3"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", features = ["process"] }
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-rustix = "1.1.7"
 secret-service = { version = "6", features = ["crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]

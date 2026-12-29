@@ -2,6 +2,7 @@
 
 use super::backdrop::Strength;
 use super::details::{self, ThemeState, Then};
+use super::discover::thousands;
 use super::grid::{self, Look as Paint};
 use super::pictures::{self, Origin, Picture};
 use super::slider::Slider;
@@ -35,9 +36,13 @@ const MARGIN: f32 = 26.0;
 /// shape of the screen.
 const STAGE_WIDTH: u32 = 448;
 const TILE: (u32, u32) = (128, 72);
+/// How much small previews are enlarged at most.
+const LARGEST_SCALE: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Tab {
+    /// Only for what comes from the workshop.
+    About,
     #[default]
     Colors,
     Screen,
@@ -120,6 +125,10 @@ pub struct Mixer {
 impl App {
     /// Opens a wallpaper, which flies there from where it was.
     pub fn select(&mut self, selection: Selection, from: Option<Rect>, index: Option<usize>) {
+        let is_new = !self.viewer.open;
+        if is_new && matches!(&selection, Selection::Online(item) if item.facts.is_some()) {
+            self.viewer.tab = Tab::About;
+        }
         self.selection = Some(selection);
         self.shown = None;
         self.viewer.from = from;
@@ -331,12 +340,14 @@ impl App {
         let look = Paint { radius: CORNER, zoom: 1.0, opacity };
         let origin = selection.origin();
         let sharp = self.viewer.sharp.shown.as_ref().filter(|(shown, ..)| shown.key == ask.key);
-        let fade = sharp.map_or(0.0, |(.., since)| ((time - since) as f32 / 0.2).min(1.0));
+        let sharp = sharp.map(|(_, texture, since)| (texture.clone(), *since));
+        let fade = sharp.as_ref().map_or(0.0, |(_, since)| ((time - since) as f32 / 0.2).min(1.0));
         if fade < 1.0 {
             if fade > 0.0 {
                 ui.ctx().request_repaint();
             }
             match self.pictures.best(&origin) {
+                _ if is_square(selection) => self.paint_square(ui, rect, &origin, opacity),
                 Picture::Ready(texture, _) => {
                     let uv = style::cover(texture.size_vec2(), rect.size());
                     grid::paint_texture(ui, texture.id(), uv, rect, look);
@@ -344,11 +355,43 @@ impl App {
                 _ => grid::paint_picture(ui, &mut self.pictures, &origin, 640, rect, look),
             }
         }
-        if let Some((_, texture, _)) = sharp {
+        if let Some((texture, _)) = sharp {
             let look = Paint { opacity: opacity * fade, ..look };
             let uv = style::cover(texture.size_vec2(), rect.size());
             grid::paint_texture(ui, texture.id(), uv, rect, look);
         }
+    }
+
+    /// Previews from the workshop are small squares, and most of them move. Stretched
+    /// over a whole screen there would be little left to recognize.
+    fn paint_square(&mut self, ui: &Ui, rect: Rect, origin: &Origin, opacity: f32) {
+        let around = Paint { radius: CORNER, zoom: 1.0, opacity };
+        ui.painter().rect_filled(rect, CORNER, Color32::BLACK.gamma_multiply(opacity));
+        if let Picture::Ready(texture, _) = self.pictures.get(origin, pictures::GLOW) {
+            // The half that is made for dark backgrounds.
+            let uv = Rect::from_min_max(pos2(0.0, 0.01), pos2(1.0, 0.49));
+            grid::paint_texture(ui, texture.id(), uv, rect, around);
+        }
+        // Fills everything as long as it is on its way here from a square.
+        let wide = ((rect.aspect_ratio() - 1.0) / 0.5).clamp(0.0, 1.0);
+        let inner = rect.shrink(rect.height() * 0.05 * wide);
+        let shown = match self.pictures.moving(ui.ctx(), origin) {
+            Some(texture) => Some((texture.id(), texture.size_vec2())),
+            None => match self.pictures.best(origin) {
+                Picture::Ready(texture, _) => Some((texture.id(), texture.size_vec2())),
+                _ => None,
+            },
+        };
+        let Some((texture, size)) = shown else {
+            let place = style::contain(vec2(1.0, 1.0), inner);
+            return grid::paint_picture(ui, &mut self.pictures, origin, 640, place, around);
+        };
+        let place = style::contain(size, inner);
+        let most = egui::lerp(place.width()..=(size.x * LARGEST_SCALE).min(place.width()), wide);
+        let place = place.scale_from_center(most / place.width());
+        let radius = CORNER - (4.0 * wide) as u8;
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        grid::paint_texture(ui, texture, whole, place, Paint { radius, zoom: 1.0, opacity });
     }
 
     fn wanted(&self, selection: &Selection, size: (u32, u32)) -> Ask {
@@ -643,10 +686,14 @@ impl App {
 
         let is_scene = is_scene(selection);
         let mut tabs = vec![(Tab::Colors, "", "Colors"), (Tab::Screen, "", "Screen")];
+        if matches!(selection, Selection::Online(item) if item.facts.is_some()) {
+            tabs.insert(0, (Tab::About, "", "About"));
+        }
         if !is_scene {
             tabs.extend([(Tab::Motion, "", "Motion"), (Tab::Effects, "", "Effects")]);
-        } else if matches!(self.viewer.tab, Tab::Motion | Tab::Effects) {
-            self.viewer.tab = Tab::Colors;
+        }
+        if !tabs.iter().any(|(tab, ..)| *tab == self.viewer.tab) {
+            self.viewer.tab = tabs[0].0;
         }
         ui.horizontal(|ui| {
             let width = ui.available_width() - 42.0;
@@ -667,6 +714,7 @@ impl App {
                 // Keeps clear of the scroll bar.
                 ui.set_max_width(inner.width() - 6.0);
                 match tab {
+                    Tab::About => self.facts(ui, selection),
                     Tab::Colors => self.colors(ui, selection),
                     Tab::Screen => self.screen(ui, selection),
                     Tab::Motion => self.motion(ui, selection),
@@ -694,6 +742,10 @@ impl App {
             Selection::Local(_) => None,
         };
         if let Some(download) = download {
+            let stop = style::icon_button(ui, icons::X, "Stop the download");
+            if stop.clicked() {
+                download.stop.set();
+            }
             let bar = match download.progress {
                 Some(progress) => egui::ProgressBar::new(progress).show_percentage(),
                 None => egui::ProgressBar::new(0.0).text("Downloading…").animate(true),
@@ -719,7 +771,8 @@ impl App {
                 {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&item.page));
                 }
-                if style::icon_button(ui, icons::DOWNLOAD, "Download").clicked() {
+                let owned = self.owned(item).is_some();
+                if !owned && style::icon_button(ui, icons::DOWNLOAD, "Download").clicked() {
                     self.download(item, Then::Nothing);
                 }
             }
@@ -737,6 +790,50 @@ impl App {
         let width = Some(ui.available_width());
         if style::primary_button_sized(ui, !self.showing, icon, text, width).clicked() {
             self.show_wallpaper(selection);
+        }
+    }
+
+    fn facts(&mut self, ui: &mut Ui, selection: &Selection) {
+        let Selection::Online(item) = selection else { return };
+        let Some(facts) = &item.facts else { return };
+        if self.owned(item).is_some() {
+            let text = format!("{} In your library", icons::CHECK);
+            ui.colored_label(palette(ui).accent, text);
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_secs());
+        let liked = facts.liked.map(|share| format!("{:.0} %", share * 100.0));
+        let some = |value: u64, text: String| (value > 0).then_some(text);
+        let rows = [
+            ("Subscribers", some(facts.subscribers, thousands(facts.subscribers))),
+            ("Liked by", liked),
+            ("Size", some(facts.bytes, details::megabytes(facts.bytes))),
+            ("Updated", some(facts.updated, details::ago(facts.updated, now))),
+        ];
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (label, value) in rows {
+                if let Some(value) = value {
+                    row(ui, label, |ui| ui.label(value));
+                }
+            }
+        });
+        if !facts.about.is_empty() {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(&facts.about).weak()).wrap());
+        }
+        let mut wanted = None;
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            // The others are only there for Steam.
+            for tag in item.tags.iter().filter(|tag| api::filter_of(tag).is_some()) {
+                if ui.button(tag).on_hover_text("Find more like this").clicked() {
+                    wanted = Some(tag.clone());
+                }
+            }
+        });
+        if let Some(tag) = wanted {
+            self.look_for(&tag);
         }
     }
 
@@ -863,6 +960,14 @@ fn is_video(selection: &Selection) -> bool {
     }
 }
 
+/// Whether all there is to see of it is a small preview.
+fn is_square(selection: &Selection) -> bool {
+    match selection {
+        Selection::Local(wallpaper) => wallpaper.kind == Kind::Project,
+        Selection::Online(item) => item.kind == api::Kind::Workshop,
+    }
+}
+
 /// The line below the name.
 fn about(selection: &Selection) -> String {
     match selection {
@@ -879,6 +984,12 @@ fn about(selection: &Selection) -> String {
                 }
                 None => kind.into(),
             }
+        }
+        Selection::Online(item) if item.facts.is_some() => {
+            let kinds = ["Scene", "Video", "Web"];
+            let kind = kinds.into_iter().find(|kind| item.tags.iter().any(|tag| tag == kind));
+            let facts = item.facts.as_ref().map(details::in_short).filter(|f| !f.is_empty());
+            kind.map(Into::into).into_iter().chain(facts).collect::<Vec<_>>().join(", ")
         }
         Selection::Online(item) => {
             let size = item.size.map(|(width, height)| format!("{width} × {height}"));
@@ -907,6 +1018,12 @@ fn render(ask: &Ask, selection: &Selection, http: &Http) -> Result<image::RgbaIm
     let text = |e: std::io::Error| e.to_string();
     std::fs::create_dir_all(&folder).map_err(text)?;
     let file = match selection {
+        Selection::Local(wallpaper) if wallpaper.kind == Kind::Project => {
+            match wallpaper.source() {
+                Some(Source::Video { path }) => path.into(),
+                _ => return Err("There is no larger version.".into()),
+            }
+        }
         Selection::Local(wallpaper) => wallpaper.preview.clone(),
         Selection::Online(item) if item.kind == api::Kind::Image => online(item, &folder, http)?,
         // Their previews are all there is.

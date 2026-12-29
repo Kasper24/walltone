@@ -1,5 +1,6 @@
 //! Thumbnails on the graphics card.
 
+use super::movie::{self, Movie};
 use crate::api::Http;
 use crate::library::Wallpaper;
 use crate::theme::color::Color;
@@ -19,6 +20,8 @@ const LARGEST_DOWNLOAD: u64 = 16 << 20;
 
 /// Ask for this width to get something tiny and blurred.
 pub const GLOW: u32 = 0;
+/// Ask for this width to get something that moves.
+const MOVING: u32 = u32::MAX;
 /// The widths that thumbnails come in, best first.
 pub const WIDTHS: [u32; 3] = [640, 480, 320];
 
@@ -48,8 +51,17 @@ impl Origin {
                     let _ = std::fs::remove_file(&path);
                 })
             }
-            Self::Remote(url) => decode(&http.bytes(url, LARGEST_DOWNLOAD)?),
+            Self::Remote(url) => decode(&thumbnails::online(url, folder, http, LARGEST_DOWNLOAD)?),
         }
+    }
+
+    /// The file of a preview that moves, and nothing for any other.
+    fn load_movie(&self, http: &Http, folder: &Path) -> Result<Vec<u8>, String> {
+        let file = match self {
+            Self::Local(wallpaper) => std::fs::read(&wallpaper.preview).map_err(|e| e.to_string()),
+            Self::Remote(url) => thumbnails::online(url, folder, http, LARGEST_DOWNLOAD),
+        }?;
+        Ok(if movie::is_movie(&file) { file } else { Vec::new() })
     }
 }
 
@@ -159,9 +171,10 @@ fn accent(picture: &RgbaImage) -> Option<Color32> {
     (share > 0.004).then(|| Color32::from_rgb(channel(sum[0]), channel(sum[1]), channel(sum[2])))
 }
 
-struct Loaded {
-    picture: ColorImage,
-    accent: Option<Color32>,
+enum Loaded {
+    Picture(ColorImage, Option<Color32>),
+    /// The file, or nothing if it stands still.
+    Movie(Vec<u8>),
 }
 
 type Key = (String, u32);
@@ -186,7 +199,17 @@ impl Shared {
 }
 
 enum State {
-    Ready { texture: TextureHandle, accent: Option<Color32>, since: f64, used: u64 },
+    Ready {
+        texture: TextureHandle,
+        accent: Option<Color32>,
+        since: f64,
+        used: u64,
+    },
+    /// Empty if it turned out to stand still.
+    Movie {
+        movie: Option<Box<Movie>>,
+        used: u64,
+    },
     Failed(String),
 }
 
@@ -216,6 +239,8 @@ impl Pictures {
             let (sender, context) = (sender.clone(), context.clone());
             std::thread::spawn(move || work(&shared, &http, &sender, &context));
         }
+        let previews = shared.folder.clone();
+        std::thread::spawn(move || thumbnails::tidy_up(&previews));
         let (states, wanted) = (HashMap::new(), VecDeque::new());
         Self { shared, results, states, wanted, frame: 0, time: 0.0 }
     }
@@ -226,7 +251,10 @@ impl Pictures {
         self.time = context.input(|input| input.time);
         while let Ok((key, result)) = self.results.try_recv() {
             let state = match result {
-                Ok(Loaded { picture, accent }) => {
+                Ok(Loaded::Movie(file)) => {
+                    State::Movie { movie: Movie::new(file).map(Box::new), used: self.frame }
+                }
+                Ok(Loaded::Picture(picture, accent)) => {
                     let options = TextureOptions::LINEAR;
                     let texture = context.load_texture(&key.0, picture, options);
                     State::Ready { texture, accent, since: self.time, used: self.frame }
@@ -249,8 +277,20 @@ impl Pictures {
                 Picture::Ready(texture, (self.time - *since) as f32)
             }
             Some(State::Failed(error)) => Picture::Failed(error),
-            None => Picture::Loading,
+            _ => Picture::Loading,
         }
+    }
+
+    /// What a preview that moves looks like now. Meant for one at a time.
+    pub fn moving(&mut self, context: &Context, origin: &Origin) -> Option<&TextureHandle> {
+        let key = (origin.key(), MOVING);
+        if !self.states.contains_key(&key) {
+            self.wanted.push_back((key, origin.clone()));
+            return None;
+        }
+        let Some(State::Movie { movie, used }) = self.states.get_mut(&key) else { return None };
+        *used = self.frame;
+        movie.as_mut()?.show(context, self.time)
     }
 
     /// The best version there is at the moment, while asking for a better one.
@@ -289,6 +329,11 @@ impl Pictures {
 
     fn evict(&mut self) {
         let frame = self.frame;
+        // Those that are not shown any more are quickly made again.
+        self.states.retain(|_, state| match state {
+            State::Movie { movie, used } => movie.is_none() || *used == frame,
+            _ => true,
+        });
         let mut unused: Vec<(u64, usize, Key)> = Vec::new();
         for (key, state) in &self.states {
             if let State::Ready { texture, used, .. } = state {
@@ -350,12 +395,16 @@ fn work(
         queue.busy.insert(key.clone());
         drop(queue);
 
-        let result = origin.load(http, &shared.folder).map(|picture| {
-            if key.1 == GLOW {
-                return Loaded { picture: to_egui(&glow(&picture)), accent: accent(&picture) };
-            }
-            Loaded { picture: to_egui(&shrink(picture, key.1)), accent: None }
-        });
+        let result = if key.1 == MOVING {
+            origin.load_movie(http, &shared.folder).map(Loaded::Movie)
+        } else {
+            origin.load(http, &shared.folder).map(|picture| {
+                if key.1 == GLOW {
+                    return Loaded::Picture(to_egui(&glow(&picture)), accent(&picture));
+                }
+                Loaded::Picture(to_egui(&shrink(picture, key.1)), None)
+            })
+        };
         // In this order, or the picture might be requested once more.
         let sent = results.send((key.clone(), result));
         shared.queue().busy.remove(&key);

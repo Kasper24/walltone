@@ -200,18 +200,57 @@ pub struct Found {
     pub problems: Vec<String>,
 }
 
-/// Searches the folders for one kind of wallpaper.
-pub fn scan(kind: Kind, sources: &Sources, downloads: &Path) -> Found {
+/// Where Steam and this program put what comes from the workshop, if it is there.
+pub fn workshop_folders() -> Vec<PathBuf> {
+    let mut roots = vec![crate::paths::downloads()];
+    for steam in steam_folders() {
+        // There can be more on other disks.
+        let list = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
+        roots.extend(steam_libraries(&list.unwrap_or_default()));
+        roots.push(steam);
+    }
+    let folders = roots
+        .into_iter()
+        .map(|root| root.join("steamapps/workshop/content").join(crate::api::APP_ID));
+    folders.filter(|folder| folder.is_dir()).collect()
+}
+
+fn steam_folders() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let programs = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        return programs.into_iter().map(|programs| programs.join("Steam")).collect();
+    }
+    let flatpak = ".var/app/com.valvesoftware.Steam/.local/share/Steam";
+    let data = dirs::data_dir().map(|data| data.join("Steam"));
+    data.into_iter().chain(dirs::home_dir().map(|home| home.join(flatpak))).collect()
+}
+
+/// The folders in Steam's list of them, which has a line `"path" "/a/b"` for each.
+fn steam_libraries(list: &str) -> Vec<PathBuf> {
+    let path = |line: &str| {
+        let path = line.trim().strip_prefix("\"path\"")?.trim();
+        Some(path.strip_prefix('"')?.strip_suffix('"')?.replace("\\\\", "\\").into())
+    };
+    list.lines().filter_map(path).collect()
+}
+
+/// Searches the folders for one kind of wallpaper. Those from the workshop are in
+/// folders of their own as well.
+pub fn scan(kind: Kind, sources: &Sources, workshop: &[PathBuf]) -> Found {
     let mut found = Found::default();
     match kind {
         Kind::Image => scan_files(&sources.image_folders, IMAGE_EXTENSIONS, &mut found),
         Kind::Video => scan_files(&sources.video_folders, VIDEO_EXTENSIONS, &mut found),
         Kind::Project => {
-            let workshop = downloads.join("steamapps/workshop/content").join(crate::api::APP_ID);
             let folders = sources.wallpaper_engine_folders.iter().map(|f| expand_home(f));
-            let own = workshop.is_dir().then_some(workshop);
-            for folder in folders.chain(own) {
-                scan_projects(&folder, &mut found);
+            // The same folder can have several names, because Steam likes links.
+            let mut seen = Vec::new();
+            for folder in folders.chain(workshop.iter().cloned()) {
+                let real = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+                if !seen.contains(&real) {
+                    scan_projects(&folder, &mut found);
+                    seen.push(real);
+                }
             }
         }
         Kind::Shader => {
@@ -397,14 +436,14 @@ mod tests {
             image_folders: vec![text(&root), text(&root.join("sub")), "/does/not/exist".into()],
             ..Sources::default()
         };
-        let found = scan(Kind::Image, &sources, &root);
+        let found = scan(Kind::Image, &sources, &[]);
         assert_eq!(found.problems.len(), 1);
         let names = |filter: Filter| {
             filter.apply(&found.wallpapers).iter().map(|w| w.name.clone()).collect::<Vec<_>>()
         };
         assert_eq!(names(Filter::default()), ["9", "10", "a"]);
         assert_eq!(names(Filter { text: " 1 ".into(), ..Filter::default() }), ["10"]);
-        assert_eq!(scan(Kind::Video, &sources, &root).wallpapers.len(), 0);
+        assert_eq!(scan(Kind::Video, &sources, &[]).wallpapers.len(), 0);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -428,7 +467,8 @@ mod tests {
             wallpaper_engine_folders: vec![root.to_str().unwrap().into()],
             ..Sources::default()
         };
-        let found = scan(Kind::Project, &sources, &root);
+        // Found by itself and chosen by hand, which must not show everything twice.
+        let found = scan(Kind::Project, &sources, &[root.join("empty/..")]);
         assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
         let get = |id: &str| found.wallpapers.iter().find(|w| w.id == id).unwrap();
         assert_eq!(get("1").tags, ["Nature", "Scene", "Everyone"]);
@@ -452,6 +492,13 @@ mod tests {
         );
         assert_eq!(detail(&Wallpaper::from_file(Path::new("/a/B c.png")), "name"), "bc");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn steam_knows_its_folders() {
+        let list = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/home/a/Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Games\"\n\t}\n}";
+        assert_eq!(steam_libraries(list), [Path::new("/home/a/Steam"), Path::new("D:\\Games")]);
+        assert!(steam_libraries("broken \"path").is_empty());
     }
 
     #[test]

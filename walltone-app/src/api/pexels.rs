@@ -74,6 +74,7 @@ fn photo(photo: &Value) -> Item {
         size: size(photo, "width", "height"),
         author: photo["photographer"].as_str().map(Into::into),
         tags: Vec::new(),
+        facts: None,
         id,
     }
 }
@@ -93,6 +94,7 @@ fn video(video: &Value) -> Option<Item> {
         size: size(largest, "width", "height"),
         author: video["user"]["name"].as_str().map(Into::into),
         tags: Vec::new(),
+        facts: None,
         page,
         id,
     })

@@ -47,6 +47,11 @@ Both apps use the same settings, so you can switch between them.
   - The window takes its colors from what is on your screen, or from what you are looking at
   - See the exact effects, colors and transitions on a wallpaper before you set it
 
+- **Steam Workshop** (`walltone-app`):
+  - Previews move when you point at them, and everything you already have is marked
+  - What you subscribe to in Steam shows up in the library by itself
+  - Downloads show how far they are, can be stopped, and only ask for your account once
+
 - **Multi-Monitor Support:**
   - Configure wallpapers per display
   - Visual monitor layout and scaling options

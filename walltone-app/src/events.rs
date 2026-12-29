@@ -25,7 +25,7 @@ pub enum Event {
     ThemeWritten(Result<usize, Vec<String>>),
     /// A share from 0 to 1, if it is known.
     Progress(String, Option<f32>),
-    Downloaded(String, Result<PathBuf, String>),
+    Downloaded(String, Result<PathBuf, api::Problem>),
     Key(&'static str, Result<Option<String>, String>),
     KeySaved(&'static str, Result<(), String>),
     Picked(Pick, PathBuf),

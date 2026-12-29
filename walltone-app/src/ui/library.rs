@@ -33,6 +33,10 @@ impl Shelf {
         self.scanned = true;
     }
 
+    pub fn find(&self, id: &str) -> Option<&Arc<Wallpaper>> {
+        self.all.iter().find(|wallpaper| wallpaper.id == id)
+    }
+
     pub fn shown(&self) -> &[Arc<Wallpaper>] {
         &self.shown
     }
@@ -55,7 +59,7 @@ impl App {
         shelf.scanning = true;
         let sources = self.settings.wallpaper_sources.clone();
         self.jobs.run(move |_| {
-            Event::Scanned(kind, library::scan(kind, &sources, &crate::paths::downloads()))
+            Event::Scanned(kind, library::scan(kind, &sources, &library::workshop_folders()))
         });
     }
 
@@ -136,6 +140,7 @@ impl App {
             size: desktop.thumbnail_size,
             arrangement: desktop.arrangement,
             away: self.viewer.away(),
+            squares: kind == Kind::Project,
         };
         let clicked =
             grid::show(ui, kind.name(), &mut self.pictures, options, shown.len(), |index| {
@@ -152,6 +157,8 @@ impl App {
                     badge,
                     note: String::new(),
                     active: active.contains(&wallpaper.path),
+                    owned: false,
+                    arriving: None,
                 }
             });
         self.viewer.set_home(clicked.home);

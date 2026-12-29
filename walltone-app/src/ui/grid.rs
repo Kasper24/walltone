@@ -13,6 +13,8 @@ use egui::{
 
 pub const CORNER: u8 = 14;
 const GAP: f32 = 14.0;
+/// The height of a tile for its width.
+const WIDE: f32 = 0.625;
 /// Leaves room for what floats at the bottom of the window.
 const END: f32 = 104.0;
 
@@ -25,6 +27,10 @@ pub struct Card<'a> {
     pub note: String,
     /// Whether a screen is showing it now.
     pub active: bool,
+    /// Whether it is on this computer already, where that is not obvious.
+    pub owned: bool,
+    /// While it is being downloaded, and how much of it has arrived, if that is known.
+    pub arriving: Option<Option<f32>>,
 }
 
 #[derive(Default)]
@@ -49,12 +55,12 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(width: f32, minimum: f32, count: usize, mosaic: bool) -> Self {
+    fn new(width: f32, minimum: f32, count: usize, mosaic: bool, shape: f32) -> Self {
         let columns = ((width + GAP) / (minimum + GAP)).floor().max(1.0);
         let tile = (width - GAP * (columns - 1.0)) / columns;
         let columns = columns as usize;
         let mosaic = mosaic && columns >= 3;
-        Self { columns, tile: vec2(tile, (tile * 0.625).round()), mosaic, count }
+        Self { columns, tile: vec2(tile, (tile * shape).round()), mosaic, count }
     }
 
     /// How many pictures a band has, and how high it is with the gap below.
@@ -116,6 +122,8 @@ pub struct Options {
     pub arrangement: Arrangement,
     /// This one is somewhere else at the moment, and leaves a gap.
     pub away: Option<usize>,
+    /// For previews from the workshop, which are small squares. Most of them move.
+    pub squares: bool,
 }
 
 pub fn show<'a>(
@@ -137,7 +145,9 @@ pub fn show<'a>(
         ui.available_width() - 14.0,
         minimum,
         count,
-        options.arrangement == Arrangement::Mosaic,
+        // They are not sharp enough to be large.
+        options.arrangement == Arrangement::Mosaic && !options.squares,
+        if options.squares { 1.0 } else { WIDE },
     );
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show_viewport(ui, |ui, visible| {
         ui.set_height(plan.height() + END);
@@ -154,7 +164,7 @@ pub fn show<'a>(
                 clicked.home = Some(rect);
             }
             let (selected, activated) =
-                show_card(ui, pictures, (index, resolution), rect, hidden, &card(index));
+                show_card(ui, pictures, (index, resolution), rect, hidden, options, &card(index));
             if selected {
                 clicked.selected = Some((index, rect));
             }
@@ -173,6 +183,7 @@ fn show_card(
     (index, resolution): (usize, u32),
     rect: Rect,
     hidden: bool,
+    options: Options,
     card: &Card<'_>,
 ) -> (bool, bool) {
     let light = style::on_picture(ui.ctx());
@@ -193,6 +204,12 @@ fn show_card(
     let resolution = best_width(resolution, ui.ctx().pixels_per_point());
     let look = Look { radius: CORNER, zoom: 1.0 + 0.07 * hover, opacity: 1.0 };
     paint_picture(ui, pictures, &card.origin, resolution, rect, look);
+    if options.squares && (hovered || response.has_focus()) {
+        if let Some(texture) = pictures.moving(ui.ctx(), &card.origin) {
+            let uv = style::cover(texture.size_vec2(), rect.size());
+            paint_texture(ui, texture.id(), uv, rect, look);
+        }
+    }
 
     let painter = ui.painter();
     if hover > 0.0 {
@@ -208,6 +225,15 @@ fn show_card(
     }
     if let Some((icon, text)) = card.badge {
         badge(ui, corner, icon, text, Color32::from_black_alpha(150), Color32::WHITE);
+    }
+    if card.owned {
+        let middle = rect.right_top() + vec2(-22.0, 22.0);
+        painter.circle_filled(middle, 12.0, light.accent);
+        let (place, font) = (Align2::CENTER_CENTER, style::icon_font(13.0));
+        painter.text(middle, place, icons::CHECK, font, light.on_accent);
+    }
+    if let Some(share) = card.arriving {
+        arriving(ui, rect, share, light.accent);
     }
 
     let mut activated = false;
@@ -226,7 +252,7 @@ fn show_card(
             let note = style::short_text(ui, &card.note, style::font(12.0), color, width);
             painter.galley(pos2(base.x, base.y + 3.0), note, color);
         }
-        if hovered && rect.width() > 130.0 {
+        if hovered && rect.width() > 130.0 && card.arriving.is_none() {
             let about = "Set as wallpaper";
             let response =
                 style::icon_button_at(ui, button, id.with("set"), icons::WALLPAPER, about);
@@ -235,6 +261,29 @@ fn show_card(
     }
     style::focus_ring(ui, &response, rect, CORNER);
     (response.clicked() && !activated, activated)
+}
+
+/// Dims a picture that is still on its way, with a bar for how much of it is there.
+fn arriving(ui: &Ui, rect: Rect, share: Option<f32>, accent: Color32) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, CORNER, Color32::from_black_alpha(120));
+    let rail = Rect::from_center_size(rect.center(), vec2(rect.width() * 0.6, 6.0));
+    painter.rect_filled(rail, 3, Color32::from_white_alpha(50));
+    let part = match share {
+        Some(share) => 0.0..=share.clamp(0.04, 1.0),
+        None => {
+            // Goes back and forth.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            let time = ui.input(|input| input.time);
+            let at = 0.5 - 0.5 * (time * 2.4).cos() as f32;
+            at * 0.7..=at * 0.7 + 0.3
+        }
+    };
+    let bar = Rect::from_x_y_ranges(
+        egui::lerp(rail.x_range(), *part.start())..=egui::lerp(rail.x_range(), *part.end()),
+        rail.y_range(),
+    );
+    painter.rect_filled(bar, 3, accent);
 }
 
 /// The smallest thumbnail that still is sharp.
@@ -341,8 +390,8 @@ mod tests {
     fn everything_has_a_place_of_its_own() {
         for width in [200.0, 500.0, 800.0, 1200.0, 2400.0] {
             for count in [0, 1, 4, 5, 6, 13, 50] {
-                for mosaic in [false, true] {
-                    let plan = Plan::new(width, 235.0, count, mosaic);
+                for (mosaic, shape) in [(false, WIDE), (true, WIDE), (false, 1.0)] {
+                    let plan = Plan::new(width, 235.0, count, mosaic, shape);
                     assert!(!overlaps(&plan), "{width} {count} {mosaic}");
                     for index in 0..count {
                         let place = plan.place(index);
@@ -358,7 +407,7 @@ mod tests {
 
     #[test]
     fn only_a_few_are_visible() {
-        let plan = Plan::new(1200.0, 235.0, 10_000, true);
+        let plan = Plan::new(1200.0, 235.0, 10_000, true, WIDE);
         assert!(plan.visible(50_000.0, 50_800.0).len() < 40);
     }
 

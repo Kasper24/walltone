@@ -82,6 +82,7 @@ pub fn parse(query: &Query, body: &Value) -> Page {
             size: super::size(wallpaper, "dimension_x", "dimension_y"),
             author: None,
             tags: vec![text(&wallpaper["category"])],
+            facts: None,
             id,
         }
     }));

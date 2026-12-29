@@ -4,7 +4,7 @@ use super::pictures::Origin;
 use super::slider::Slider;
 use super::style::{self, choice, palette, row};
 use super::{icons, App, Selection};
-use crate::api;
+use crate::api::{self, Facts, Login, Problem, Stop};
 use crate::engine::Clamping;
 use crate::events::Event;
 use crate::library::{Kind, Wallpaper};
@@ -12,6 +12,7 @@ use crate::theme::color::Color;
 use crate::theme::{Family, Theme};
 use egui::{vec2, Color32, Rect, Sense, Stroke, StrokeKind, Ui};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use walltone_protocol::{Easing, Effect, OutputStatus, Transition, TransitionKind};
 
 #[derive(Default)]
@@ -32,9 +33,20 @@ pub enum Then {
 }
 
 pub struct Download {
-    pub item: std::sync::Arc<api::Item>,
+    pub item: Arc<api::Item>,
     pub progress: Option<f32>,
     pub then: Then,
+    pub stop: Stop,
+    /// The name on Steam that this uses, to remember if it works.
+    account: Option<String>,
+}
+
+/// A workshop item that waits for somebody to log in.
+pub struct SteamRequest {
+    pub item: Arc<api::Item>,
+    pub then: Then,
+    /// What Steam did not like the last time.
+    pub problem: Option<String>,
 }
 
 impl Selection {
@@ -88,45 +100,68 @@ impl App {
         self.jobs.run(move |_| Event::Shown(crate::apply::show(&wallpaper, &look, &settings)));
     }
 
-    pub fn download(&mut self, item: &std::sync::Arc<api::Item>, then: Then) {
+    /// The same wallpaper in the library, if it came here before.
+    pub fn owned(&self, item: &api::Item) -> Option<&Arc<Wallpaper>> {
+        let projects = self.shelves.get(&Kind::Project)?;
+        projects.find(&item.id).filter(|_| item.kind == api::Kind::Workshop)
+    }
+
+    pub fn download(&mut self, item: &Arc<api::Item>, then: Then) {
         if self.downloads.contains_key(&item.id) {
             return;
         }
         if item.kind == api::Kind::Workshop {
-            let folder = crate::paths::downloads()
-                .join("steamapps/workshop/content")
-                .join(api::APP_ID)
-                .join(&item.id);
-            if folder.join("project.json").is_file() {
-                return self.downloaded(item, folder, then);
+            if let Some(wallpaper) = self.owned(item).cloned() {
+                return match then {
+                    Then::Show => self.show_local(wallpaper.as_ref().clone()),
+                    Then::Nothing => self.toast(false, "It is in your library already."),
+                };
             }
-            self.steam = Some((item.clone(), then));
-            return;
+            let account = &self.settings.desktop.steam_account;
+            if account.is_empty() {
+                self.steam = Some(SteamRequest { item: item.clone(), then, problem: None });
+                return;
+            }
+            // Works without a password, as long as steamcmd remembers it.
+            let login = Login { username: account.clone(), ..Login::default() };
+            return self.download_from_steam(item, then, login);
         }
-        self.start_download(item, then, {
+        self.start_download(item, then, None, {
             let http = self.http.clone();
-            move |item, progress| {
-                http.download(item, &crate::paths::downloads(), |received, expected| {
+            move |item, stop, progress| {
+                http.download(item, &crate::paths::downloads(), stop, |received, expected| {
                     progress(expected.map(|all| received as f32 / all.max(1) as f32));
                 })
             }
         });
     }
 
-    pub fn start_download(
+    pub fn download_from_steam(&mut self, item: &Arc<api::Item>, then: Then, login: Login) {
+        let account = Some(login.username.trim().to_string());
+        self.start_download(item, then, account, move |item, stop, progress| {
+            let bytes = item.facts.as_ref().map_or(0, |facts| facts.bytes);
+            let folder = crate::paths::downloads();
+            api::download_workshop(&item.id, bytes, &login, &folder, stop, progress)
+        });
+    }
+
+    fn start_download(
         &mut self,
-        item: &std::sync::Arc<api::Item>,
+        item: &Arc<api::Item>,
         then: Then,
-        work: impl FnOnce(&api::Item, &mut dyn FnMut(Option<f32>)) -> Result<PathBuf, String>
+        account: Option<String>,
+        work: impl FnOnce(&api::Item, &Stop, &mut dyn FnMut(Option<f32>)) -> Result<PathBuf, Problem>
             + Send
             + 'static,
     ) {
-        let download = Download { item: item.clone(), progress: None, then };
+        let stop = Stop::default();
+        let download =
+            Download { item: item.clone(), progress: None, then, stop: stop.clone(), account };
         self.downloads.insert(item.id.clone(), download);
         let item = item.clone();
         self.jobs.run(move |jobs| {
             let mut last = 0.0;
-            let result = work(&item, &mut |progress: Option<f32>| {
+            let result = work(&item, &stop, &mut |progress: Option<f32>| {
                 // Whole percents are plenty.
                 if progress.is_some_and(|progress| progress - last >= 0.01) {
                     last = progress.unwrap_or(0.0);
@@ -137,9 +172,30 @@ impl App {
         });
     }
 
-    pub fn downloaded(&mut self, item: &api::Item, path: PathBuf, then: Then) {
-        match (from_item(item, &path), then) {
+    pub fn downloaded(&mut self, download: Download, result: Result<PathBuf, Problem>) {
+        let Download { item, then, account, .. } = download;
+        let path = match result {
+            Ok(path) => path,
+            Err(Problem::Stopped) => return,
+            Err(Problem::Other(error)) => return self.toast(true, error),
+            Err(Problem::Login(problem)) => {
+                self.login.username = account.unwrap_or_default();
+                self.steam = Some(SteamRequest { item, then, problem: Some(problem) });
+                return;
+            }
+        };
+        if let Some(account) = account {
+            self.settings.desktop.steam_account = account;
+        }
+        let from_workshop = item.kind == api::Kind::Workshop;
+        if from_workshop {
+            self.scan(Kind::Project);
+        }
+        match (from_item(&item, &path), then) {
             (Ok(wallpaper), Then::Show) => self.show_local(wallpaper),
+            (Ok(_), Then::Nothing) if from_workshop => {
+                self.toast(false, format!("{} is in your library now.", item.name));
+            }
             (Ok(_), Then::Nothing) => {
                 self.toast(false, format!("Saved to {}", path.display()));
             }
@@ -194,6 +250,54 @@ impl App {
         self.theme.key.clear();
         self.theme.theme = None;
     }
+}
+
+/// The most important facts about something from the workshop.
+pub fn in_short(facts: &Facts) -> String {
+    let size = (facts.bytes > 0).then(|| megabytes(facts.bytes));
+    let people = match facts.subscribers {
+        0 => None,
+        1 => Some("1 subscriber".into()),
+        count => Some(format!("{} subscribers", about_so_many(count))),
+    };
+    size.into_iter().chain(people).collect::<Vec<_>>().join(", ")
+}
+
+pub fn megabytes(bytes: u64) -> String {
+    match bytes as f64 / 1e6 {
+        megabytes if megabytes >= 1000.0 => format!("{:.1} GB", megabytes / 1000.0),
+        megabytes if megabytes >= 10.0 => format!("{megabytes:.0} MB"),
+        megabytes => format!("{megabytes:.1} MB"),
+    }
+}
+
+/// `8430` becomes `8.4K`.
+fn about_so_many(count: u64) -> String {
+    match count {
+        0..=999 => count.to_string(),
+        // Rounding must not turn them into 1000K.
+        1000..=999_499 => short(count as f64 / 1e3, "K"),
+        _ => short(count as f64 / 1e6, "M"),
+    }
+}
+
+fn short(number: f64, unit: &str) -> String {
+    let digits = usize::from(number < 9.95);
+    let number = format!("{number:.digits$}");
+    format!("{}{unit}", number.trim_end_matches(".0"))
+}
+
+/// How long ago a moment was, given in seconds since 1970.
+pub fn ago(then: u64, now: u64) -> String {
+    let days = now.saturating_sub(then) / 86_400;
+    let (count, unit) = match days {
+        0 => return "today".into(),
+        1 => return "yesterday".into(),
+        2..=30 => (days, "day"),
+        31..=364 => (days / 30, "month"),
+        _ => (days / 365, "year"),
+    };
+    format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
 pub fn as_json(theme: &Theme) -> String {
@@ -464,6 +568,28 @@ pub fn color_field(ui: &mut Ui, id: &str, hex: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_are_short() {
+        let facts =
+            |bytes, subscribers| in_short(&Facts { bytes, subscribers, ..Facts::default() });
+        assert_eq!(facts(114_773_033, 8430), "115 MB, 8.4K subscribers");
+        assert_eq!(facts(3_050_000_000, 6010), "3.0 GB, 6K subscribers");
+        assert_eq!(facts(2_340_000, 1), "2.3 MB, 1 subscriber");
+        assert_eq!(facts(0, 999_600), "1M subscribers");
+        assert_eq!(facts(0, 0), "");
+    }
+
+    #[test]
+    fn times_are_vague() {
+        let day = 86_400;
+        let texts = [0, 1, 5, 45, 364, 800].map(|days| ago(1000 * day - days * day, 1000 * day));
+        let expected = ["today", "yesterday", "5 days ago", "1 month ago", "12 months ago"];
+        assert_eq!(texts[..5], expected);
+        assert_eq!(texts[5], "2 years ago");
+        // Clocks can be wrong.
+        assert_eq!(ago(2000, 1000), "today");
+    }
 
     #[test]
     fn picking_screens() {

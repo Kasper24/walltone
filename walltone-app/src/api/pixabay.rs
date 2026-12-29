@@ -134,6 +134,7 @@ fn item(hit: &Value, kind: Kind) -> Item {
         size: None,
         author: hit["user"].as_str().map(Into::into),
         tags,
+        facts: None,
         id,
     }
 }

@@ -68,6 +68,7 @@ fn photo(photo: &Value) -> Item {
             .map(|tag| text(&tag["title"]))
             .filter(|t| !t.is_empty())
             .collect(),
+        facts: None,
         id,
     }
 }

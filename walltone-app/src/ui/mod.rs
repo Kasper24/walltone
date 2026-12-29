@@ -9,6 +9,7 @@ mod grid;
 #[rustfmt::skip]
 mod icons;
 mod library;
+mod movie;
 mod pictures;
 mod settings;
 mod slider;
@@ -24,7 +25,7 @@ use crate::library::{Kind, Wallpaper};
 use crate::service::Service;
 use crate::settings::{Settings, Store};
 use backdrop::{Backdrop, Strength};
-use details::{Download, ThemeState, Then};
+use details::{Download, SteamRequest, ThemeState};
 use discover::Search;
 use egui::{pos2, vec2, Align, Align2, Context, Frame, Key, Layout, Margin, Rect, Ui};
 use library::Shelf;
@@ -32,6 +33,7 @@ use pictures::{Origin, Pictures};
 use settings::Part;
 use slideshow::Slideshow;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -106,8 +108,10 @@ pub struct App {
     theme: ThemeState,
     downloads: HashMap<String, Download>,
     /// A workshop item that waits for the user to log in.
-    steam: Option<(Arc<api::Item>, Then)>,
+    steam: Option<SteamRequest>,
     login: Login,
+    /// Something may have been subscribed to in Steam, which is not here yet.
+    visited_steam: bool,
     slideshow: Slideshow,
     autostart: bool,
     toasts: Vec<Toast>,
@@ -174,6 +178,7 @@ impl App {
             downloads: HashMap::new(),
             steam: None,
             login: Login::default(),
+            visited_steam: false,
             slideshow: Slideshow::default(),
             autostart: crate::autostart::is_enabled(),
             toasts: Vec::new(),
@@ -221,7 +226,9 @@ impl App {
             Event::Searched(provider, serial, result) => {
                 if let Ok(page) = &result {
                     let names = page.items.iter().map(|item| item.name.as_str());
-                    self.fonts.check(&self.jobs.context, names);
+                    let facts = page.items.iter().filter_map(|item| item.facts.as_ref());
+                    let texts = names.chain(facts.map(|facts| facts.about.as_str()));
+                    self.fonts.check(&self.jobs.context, texts);
                 }
                 if let Some(search) = self.searches.get_mut(&provider) {
                     if search.serial == serial {
@@ -261,10 +268,8 @@ impl App {
                 }
             }
             Event::Downloaded(id, result) => {
-                let Some(download) = self.downloads.remove(&id) else { return };
-                match result {
-                    Ok(path) => self.downloaded(&download.item, path, download.then),
-                    Err(error) => self.toast(true, error),
+                if let Some(download) = self.downloads.remove(&id) {
+                    self.downloaded(download, result);
                 }
             }
             Event::Key(name, key) => {
@@ -407,6 +412,9 @@ impl App {
         self.service.watch(focused);
         if focused && !std::mem::replace(&mut self.focused, focused) {
             self.reload();
+            if std::mem::take(&mut self.visited_steam) {
+                self.scan(Kind::Project);
+            }
         }
         self.focused = focused;
 
@@ -538,11 +546,8 @@ impl App {
         let tabs = |ui: &mut Ui, id: &str, page: &mut Page, all: &[style::Choice<'_, Page>]| {
             style::pills(ui, id, page, all);
         };
-        let scroll = egui::ScrollArea::horizontal()
-            .id_salt("tabs")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        scroll.show(ui, |ui| {
-            ui.horizontal(|ui| match self.page {
+        ui.horizontal(|ui| {
+            style::scrolling(ui, "tabs", |ui| match self.page {
                 Page::Library(kind) => {
                     let all = [
                         (Page::Library(Kind::Image), icons::IMAGES, "Images"),
@@ -630,18 +635,26 @@ impl App {
     }
 
     fn steam_dialog(&mut self, context: &Context) {
-        let Some((item, then)) = self.steam.clone() else { return };
+        let Some(request) = &self.steam else { return };
         let mut start = false;
         let mut close = false;
+        let mut subscribe = false;
         let modal = egui::Modal::new("steam".into()).show(context, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(400.0);
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.heading("Log in to Steam");
-            ui.weak(
-                "Workshop downloads need an account that owns Wallpaper Engine. The password is \
-                 only handed to steamcmd, and is not needed again once it knows the account.",
-            );
+            let palette = style::palette(ui);
+            match &request.problem {
+                Some(problem) => {
+                    ui.colored_label(palette.error, format!("{} {problem}", icons::TRIANGLE_ALERT))
+                }
+                None => ui.weak(
+                    "Downloading needs an account that owns Wallpaper Engine. The password only \
+                     goes to steamcmd, which remembers it, so this is needed just once.",
+                ),
+            };
             let login = &mut self.login;
+            let mut entered = false;
             for (hint, value, secret) in [
                 ("User name", &mut login.username, false),
                 ("Password", &mut login.password, true),
@@ -652,24 +665,39 @@ impl App {
                     .password(secret)
                     .desired_width(f32::INFINITY)
                     .margin(vec2(12.0, 10.0));
-                ui.add(edit);
+                let left = ui.add(edit).lost_focus();
+                entered |= left && ui.input(|input| input.key_pressed(Key::Enter));
             }
             ui.horizontal(|ui| {
                 let ready = !login.username.trim().is_empty();
                 start = style::primary_button(ui, ready, icons::DOWNLOAD, "Download").clicked();
+                start |= entered && ready;
                 close = style::button(ui, true, "", "Cancel", None).clicked();
             });
+            ui.separator();
+            ui.weak(
+                "Or subscribe to it in Steam, without a password here. If Wallpaper Engine is \
+                 installed there, it shows up in your library by itself.",
+            );
+            let icon = icons::EXTERNAL_LINK;
+            subscribe = style::button(ui, true, icon, "Open in Steam", None).clicked();
         });
-        if start {
-            let login = self.login.clone();
-            self.start_download(&item, then, move |item, _| {
-                api::download_workshop(&item.id, &login, &crate::paths::downloads())
-            });
+        if !(start || close || subscribe || modal.should_close()) {
+            return;
         }
-        if start || close || modal.should_close() {
-            self.login.password.clear();
-            self.login.guard.clear();
-            self.steam = None;
+        let Some(SteamRequest { item, then, .. }) = self.steam.take() else { return };
+        let login = self.login.clone();
+        self.login.password.clear();
+        self.login.guard.clear();
+        if start {
+            self.download_from_steam(&item, then, login);
+        } else if subscribe {
+            self.visited_steam = true;
+            let page = format!("steam://url/CommunityFilePage/{}", item.id);
+            self.jobs.run(move |_| match open(page.as_ref()) {
+                Ok(()) => Event::Done,
+                Err(error) => Event::Problem(format!("Could not open Steam: {error}")),
+            });
         }
     }
 }
@@ -703,20 +731,31 @@ fn file_name(path: &str) -> String {
 
 /// Opens the file manager.
 fn reveal(path: &Path) -> Result<(), String> {
-    let mut command;
-    if cfg!(windows) {
-        command = std::process::Command::new("explorer");
-        command.arg(format!("/select,{}", path.display()));
+    let result = if cfg!(windows) {
+        run("explorer", [format!("/select,{}", path.display())])
     } else if cfg!(target_os = "macos") {
-        command = std::process::Command::new("open");
-        command.arg("-R").arg(path);
+        run("open", ["-R".as_ref(), path.as_os_str()])
     } else {
-        command = std::process::Command::new("xdg-open");
-        command.arg(if path.is_dir() { path } else { path.parent().unwrap_or(path) });
-    }
-    let mut child = command.spawn().map_err(|e| format!("Could not open the file manager: {e}"))?;
-    let _ = child.wait();
-    Ok(())
+        open(if path.is_dir() { path } else { path.parent().unwrap_or(path) }.as_os_str())
+    };
+    result.map_err(|e| format!("Could not open the file manager: {e}"))
+}
+
+/// Opens a folder or an address with whatever is meant for it.
+fn open(what: &OsStr) -> std::io::Result<()> {
+    let program = match () {
+        () if cfg!(windows) => "explorer",
+        () if cfg!(target_os = "macos") => "open",
+        () => "xdg-open",
+    };
+    run(program, [what])
+}
+
+fn run(
+    program: &str,
+    arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+) -> std::io::Result<()> {
+    std::process::Command::new(program).args(arguments).spawn()?.wait().map(drop)
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 //! Uses the window like a person would, without a screen.
 
+#[cfg(unix)]
+use super::details::Then;
 use super::*;
 use crate::settings::UiTheme;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -16,14 +18,20 @@ fn root() -> PathBuf {
         let runtime = root.join("walltone-runtime");
         // thumbnail FROM TO --width 640
         fs::write(&runtime, "#!/bin/sh\n[ \"$1\" = thumbnail ] && cp \"$2\" \"$3\"\n").unwrap();
+        // Does not remember anybody.
+        let steamcmd = root.join("steamcmd");
+        fs::write(&steamcmd, "#!/bin/sh\necho 'FAILED (No cached credentials)'\nexit 5\n").unwrap();
         #[cfg(unix)]
-        {
+        for program in [&runtime, &steamcmd] {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
         }
         for (name, value) in [
             ("WALLTONE_RUNTIME_BIN", runtime),
             ("WALLTONE_ENGINE_BIN", root.join("no-engine")),
+            ("WALLTONE_STEAMCMD_BIN", steamcmd),
+            ("XDG_DATA_HOME", root.join("data")),
+            ("HOME", root.join("home")),
             ("WALLTONE_SOCKET", root.join("no-daemon")),
             ("XDG_CACHE_HOME", root.join("cache")),
             ("XDG_CONFIG_HOME", root.join("config")),
@@ -227,6 +235,7 @@ fn search_results() {
         size: Some((3840, 2160)),
         author: Some("Someone".into()),
         tags: Vec::new(),
+        facts: None,
     };
     let app = window.harness.state_mut();
     app.page = Page::Discover(Provider::Unsplash);
@@ -249,24 +258,66 @@ fn search_results() {
     assert!(window.harness.state().downloads.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
-fn workshop_downloads_ask_for_an_account() {
-    let mut window = Window::open("steam", |_, _| ());
-    let item = api::Item {
-        id: "1234567".into(),
-        name: "Rain".into(),
-        kind: api::Kind::Workshop,
-        thumbnail: String::new(),
-        download: String::new(),
-        page: String::new(),
-        size: None,
-        author: None,
-        tags: vec!["Scene".into()],
+fn workshop_downloads() {
+    let mut window = Window::open("steam", |settings, folder| {
+        let owned = folder.join("projects/42");
+        fs::create_dir_all(&owned).unwrap();
+        fs::write(owned.join("project.json"), r#"{"title":"Old","preview":"p.gif"}"#).unwrap();
+        settings.wallpaper_sources.wallpaper_engine_folders =
+            vec![folder.join("projects").to_str().unwrap().into()];
+    });
+    let item = |id: &str, name: &str| {
+        Arc::new(api::Item {
+            id: id.into(),
+            name: name.into(),
+            kind: api::Kind::Workshop,
+            thumbnail: "https://127.0.0.1:1/a".into(),
+            download: String::new(),
+            page: String::new(),
+            size: None,
+            author: None,
+            tags: vec!["Scene".into(), "HDR".into(), "Everyone".into()],
+            facts: Some(api::Facts { about: "It rains.".into(), ..api::Facts::default() }),
+        })
     };
-    window.harness.state_mut().download(&Arc::new(item), Then::Show);
-    window.harness.run_steps(2);
+    let app = window.harness.state_mut();
+    app.keys.insert("apiKeys.wallpaperEngine", Ok(Some("key".into())));
+    app.searches.insert(Provider::Workshop, Search::started(1));
+    app.page = Page::Discover(Provider::Workshop);
+    let items = vec![item("42", "Old").as_ref().clone(), item("43", "Rain").as_ref().clone()];
+    let page = api::Page { items, total: 2, next: None };
+    app.handle(Event::Searched(Provider::Workshop, 1, Ok(page)));
+    window.wait("the library", |harness| harness.state().owned(&item("42", "")).is_some());
+
+    // It is here already, so nobody has to log in for it.
+    window.harness.state_mut().download(&item("42", "Old"), Then::Nothing);
+    window.wait_for("It is in your library already.");
+    assert!(window.harness.state().steam.is_none());
+
+    window.click("Rain");
+    window.wait_for("It rains.");
+    window.click("Download");
     window.wait_for("Log in to Steam");
     window.click("Cancel");
     window.harness.run_steps(2);
     assert!(!window.has("Log in to Steam"));
+
+    // Steam has forgotten an account that worked before.
+    let app = window.harness.state_mut();
+    app.settings.desktop.steam_account = "somebody".into();
+    app.download(&item("43", "Rain"), Then::Nothing);
+    window.wait("another login", |harness| {
+        harness.query_by_label_contains("Steam needs the password").is_some()
+    });
+    assert_eq!(window.harness.state().login.username, "somebody");
+    window.click("Cancel");
+
+    // Leads to everything of that kind. The others are of no use.
+    assert!(!window.has("Everyone"));
+    window.click("HDR");
+    let search = &window.harness.state().searches[&Provider::Workshop];
+    assert_eq!(search.chosen()["features"], ["HDR"]);
+    assert!(!window.harness.state().viewer.open);
 }

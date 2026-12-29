@@ -11,9 +11,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
-pub use workshop::{download as download_workshop, Login, APP_ID};
+pub use workshop::{download as download_workshop, filter_of, Facts, Login, APP_ID};
 
 const USER_AGENT: &str = concat!("walltone/", env!("CARGO_PKG_VERSION"));
 
@@ -48,6 +50,44 @@ pub struct Item {
     pub size: Option<(u32, u32)>,
     pub author: Option<String>,
     pub tags: Vec<String>,
+    /// Only the workshop tells more.
+    pub facts: Option<Facts>,
+}
+
+/// Why there is no wallpaper at the end of a download.
+#[derive(Debug, PartialEq)]
+pub enum Problem {
+    /// Somebody changed their mind.
+    Stopped,
+    /// Steam does not know who is asking.
+    Login(String),
+    Other(String),
+}
+
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Self::Other(text)
+    }
+}
+
+impl From<&str> for Problem {
+    fn from(text: &str) -> Self {
+        Self::Other(text.into())
+    }
+}
+
+/// Tells a download that nobody wants it any more.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -189,6 +229,14 @@ impl Provider {
         }
     }
 
+    /// The keys of filters that are always at hand.
+    pub fn quick(self) -> &'static [&'static str] {
+        match self {
+            Self::Workshop => &["type", "genre"],
+            _ => &[],
+        }
+    }
+
     fn call(self, query: &Query, key: &str) -> Call {
         match self {
             Self::Wallhaven => wallhaven::call(query),
@@ -210,6 +258,13 @@ impl Provider {
             Self::PixabayImages => pixabay::parse(query, body, false),
             Self::PixabayVideos => pixabay::parse(query, body, true),
             Self::Workshop => workshop::parse(query, body),
+        }
+    }
+
+    /// Filters that depend on what is being looked for.
+    pub fn adapt(self, query: &mut Query) {
+        if self == Self::Workshop {
+            workshop::adapt(query);
         }
     }
 
@@ -288,13 +343,16 @@ impl Http {
         &self,
         item: &Item,
         folder: &Path,
+        stop: &Stop,
         mut progress: impl FnMut(u64, Option<u64>),
-    ) -> Result<PathBuf, String> {
+    ) -> Result<PathBuf, Problem> {
         let name = file_name(&item.id);
         if let Some(existing) = find(folder, &name) {
             return Ok(existing);
         }
-        let failed = |e: &dyn std::fmt::Display| format!("Could not download {}: {e}", item.name);
+        let failed = |e: &dyn std::fmt::Display| {
+            Problem::Other(format!("Could not download {}: {e}", item.name))
+        };
         let response = self.0.get(&item.download).call().map_err(|e| failed(&e))?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
@@ -324,6 +382,9 @@ impl Http {
                 io::Write::write_all(&mut to, &buffer[..count])?;
                 received += count as u64;
                 progress(received, expected);
+                if stop.is_set() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
             }
             if expected.is_some_and(|expected| received < expected) {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -332,7 +393,7 @@ impl Http {
         })();
         if let Err(error) = result {
             let _ = fs::remove_file(&partial);
-            return Err(failed(&error));
+            return Err(if stop.is_set() { Problem::Stopped } else { failed(&error) });
         }
         Ok(path)
     }
@@ -505,22 +566,27 @@ mod tests {
             size: None,
             author: None,
             tags: Vec::new(),
+            facts: None,
         };
-        let http = Http::default();
-        assert!(http.download(&item, &folder, |_, _| ()).unwrap_err().contains("404"));
-        assert!(http.download(&item, &folder, |_, _| ()).unwrap_err().contains("Forest"));
-        assert!(http.download(&item, &folder, |_, _| ()).unwrap_err().contains("text/html"));
+        let (http, stop) = (Http::default(), Stop::default());
+        let refused = || match http.download(&item, &folder, &stop, |_, _| ()) {
+            Err(Problem::Other(problem)) => problem,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused().contains("404"));
+        assert!(refused().contains("Forest"));
+        assert!(refused().contains("text/html"));
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
 
         let mut last = (0, None);
-        let path = http.download(&item, &folder, |a, b| last = (a, b)).unwrap();
+        let path = http.download(&item, &folder, &stop, |a, b| last = (a, b)).unwrap();
         assert_eq!(path, folder.join("a_1.png"));
         assert_eq!(fs::read(&path).unwrap(), b"abc");
         assert_eq!(last, (3, Some(3)));
         let requests = server.join().unwrap();
         assert!(requests[0].to_lowercase().contains("user-agent: walltone/"));
         // The server is gone, so this can only be the file from before.
-        assert_eq!(http.download(&item, &folder, |_, _| ()).unwrap(), path);
+        assert_eq!(http.download(&item, &folder, &stop, |_, _| ()).unwrap(), path);
         fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -414,6 +414,40 @@ pub fn pills<T: PartialEq + Copy>(
     tabs(ui, id, current, options, None)
 }
 
+/// Something wide that scrolls sideways, with a button for those without a wheel.
+pub fn scrolling<R>(ui: &mut Ui, id: &str, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let id = ui.id().with((id, "scrolling"));
+    let width = ui.available_width() - 44.0;
+    ui.style_mut().always_scroll_the_only_direction = true;
+    // Clicks arrive after what they are for has been drawn.
+    let by = ui.data_mut(|data| data.remove_temp::<f32>(id)).unwrap_or_default();
+    let output = egui::ScrollArea::horizontal()
+        .id_salt(id)
+        .max_width(width)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            let result = ui.horizontal(contents).inner;
+            if by != 0.0 {
+                ui.scroll_with_delta(vec2(-by, 0.0));
+            }
+            result
+        });
+    let (all, seen) = (output.content_size.x, output.inner_rect.width());
+    if all > seen + 1.0 {
+        let at_end = output.state.offset.x + seen >= all - 1.0;
+        let (icon, about) = match at_end {
+            true => (icons::CHEVRON_LEFT, "Back to the start"),
+            false => (icons::CHEVRON_RIGHT, "More"),
+        };
+        if icon_button(ui, icon, about).clicked() {
+            let by = if at_end { -all } else { seen * 0.8 };
+            ui.data_mut(|data| data.insert_temp(id, by));
+            ui.ctx().request_repaint();
+        }
+    }
+    output.inner
+}
+
 /// Tabs that share a box and fill the width.
 pub fn segmented<T: PartialEq + Copy>(
     ui: &mut Ui,
@@ -487,6 +521,8 @@ fn tabs<T: PartialEq + Copy>(
         if response.clicked() && !selected {
             *current = *value;
             changed = true;
+            // It may be half hidden at the edge of something that scrolls.
+            ui.scroll_to_rect(rect.expand2(vec2(24.0, 0.0)), None);
         }
     }
     changed

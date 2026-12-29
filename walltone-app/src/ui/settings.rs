@@ -222,6 +222,16 @@ impl App {
                     ui.push_id(name, |ui| self.key_field(ui, name));
                 });
             }
+            let account = &mut self.settings.desktop.steam_account;
+            if !account.is_empty() {
+                row(ui, "Steam account", |ui| {
+                    ui.label(account.as_str());
+                    let about = "The next download from the workshop asks for a name again";
+                    if ui.button("Use another").on_hover_text(about).clicked() {
+                        account.clear();
+                    }
+                });
+            }
             // Usually the same for all of them.
             let mut errors: Vec<_> =
                 self.keys.values().filter_map(|key| key.as_ref().err()).collect();
