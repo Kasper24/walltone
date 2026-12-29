@@ -35,6 +35,12 @@ export const searchWallpapersSchema = z.object({
 export const monitorsSchema = z.array(
   z.object({
     id: z.string().min(1),
+    name: z.string().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    width: z.number().optional(),
+    height: z.number().optional(),
+    scale: z.number().optional(),
     scalingMethod: z.string().optional(),
   })
 );
@@ -115,7 +121,6 @@ export const wallpaperRouter = router({
     if (input.monitors.length === 0) input.monitors = await getMonitors();
 
     await saveLastWallpaper(input);
-    await killWallpaperProcesses();
     await Promise.resolve(setTimeout(() => {}, 1000)); // Allow time for last wallpaper to be saved
 
     try {
@@ -153,7 +158,6 @@ export const wallpaperRouter = router({
       await Promise.all(
         Object.values(lastWallpaper).map(async (wallpaper) => {
           if (wallpaper.monitors.length === 0) wallpaper.monitors = await getMonitors();
-          await killWallpaperProcesses();
           await setWallpaper(wallpaper);
         })
       );
