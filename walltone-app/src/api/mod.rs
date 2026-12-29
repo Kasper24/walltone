@@ -104,6 +104,7 @@ pub struct Filter {
     pub input: Input,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum Input {
     One(&'static [&'static str]),
     Many(&'static [&'static str]),
@@ -187,12 +188,31 @@ impl Provider {
         match self {
             Self::Wallhaven => "Wallhaven",
             Self::Unsplash => "Unsplash",
-            Self::PexelsImages => "Pexels",
-            Self::PexelsVideos => "Pexels videos",
-            Self::PixabayImages => "Pixabay",
-            Self::PixabayVideos => "Pixabay videos",
+            Self::PexelsImages | Self::PexelsVideos => "Pexels",
+            Self::PixabayImages | Self::PixabayVideos => "Pixabay",
             Self::Workshop => "Steam Workshop",
         }
+    }
+
+    /// Whether this is the half with the videos, of a site that has both.
+    pub fn is_videos(self) -> bool {
+        matches!(self, Self::PexelsVideos | Self::PixabayVideos)
+    }
+
+    /// The other half of the same site, or this one. Most sites have only one.
+    pub fn with_videos(self, videos: bool) -> Self {
+        match (self, videos) {
+            (Self::PexelsImages, true) => Self::PexelsVideos,
+            (Self::PexelsVideos, false) => Self::PexelsImages,
+            (Self::PixabayImages, true) => Self::PixabayVideos,
+            (Self::PixabayVideos, false) => Self::PixabayImages,
+            _ => self,
+        }
+    }
+
+    /// Whether it consists of pictures and videos, which are searched separately.
+    pub fn has_both(self) -> bool {
+        self.with_videos(true) != self.with_videos(false)
     }
 
     /// The name its API key is stored under.
@@ -229,12 +249,9 @@ impl Provider {
         }
     }
 
-    /// The keys of filters that are always at hand.
-    pub fn quick(self) -> &'static [&'static str] {
-        match self {
-            Self::Workshop => &["type", "genre"],
-            _ => &[],
-        }
+    /// The key of a filter that is always at hand.
+    pub fn quick(self) -> Option<&'static str> {
+        (self == Self::Workshop).then_some("type")
     }
 
     fn call(self, query: &Query, key: &str) -> Call {
@@ -499,6 +516,24 @@ mod tests {
             keys.dedup();
             assert_eq!(keys.len(), count, "{provider:?}");
         }
+    }
+
+    #[test]
+    fn halves_of_a_site() {
+        let both: Vec<_> = Provider::ALL.into_iter().filter(|p| p.has_both()).collect();
+        assert_eq!(both.len(), 4);
+        for one in both {
+            let other = one.with_videos(!one.is_videos());
+            assert_ne!(one, other);
+            assert_eq!(other.with_videos(one.is_videos()), one);
+            assert_eq!((one.title(), one.key()), (other.title(), other.key()));
+            // Choices are taken along, so they have to mean the same.
+            for filter in one.filters() {
+                let same = other.filters().iter().find(|f| f.key == filter.key);
+                assert!(same.is_none_or(|same| same.input == filter.input), "{}", filter.key);
+            }
+        }
+        assert_eq!(Provider::Unsplash.with_videos(true), Provider::Unsplash);
     }
 
     #[test]

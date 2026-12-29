@@ -74,10 +74,13 @@ impl App {
     fn about(&self, ui: &mut Ui) {
         card(ui, "About", |ui| {
             ui.label(concat!("Walltone ", env!("CARGO_PKG_VERSION")));
-            ui.weak(format!("Settings are kept in {}", self.store.path().display()));
-            if let Some(status) = &self.status {
-                ui.weak(format!("Drawing with {} on {}", status.gpu, status.platform));
-            }
+            // Long lines would be stretched otherwise.
+            ui.vertical(|ui| {
+                ui.weak(format!("Settings are kept in {}", self.store.path().display()));
+                if let Some(status) = &self.status {
+                    ui.weak(format!("Drawing with {} on {}", status.gpu, status.platform));
+                }
+            });
         });
     }
 

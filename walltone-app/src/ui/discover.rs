@@ -5,12 +5,16 @@ use super::grid::{self, Card, Options};
 use super::pictures::Origin;
 use super::settings::Part;
 use super::style;
-use super::{icons, App, Page, Selection};
+use super::{icons, App, Page, SearchBar, Searched, Selection};
 use crate::api::{Chosen, Filter, Input, Item, Kind, Provider, Query};
 use crate::events::Event;
 use crate::library;
 use egui::Ui;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long after the last change in the menu to search, while it stays open.
+const PAUSE: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 pub struct Search {
@@ -24,6 +28,8 @@ pub struct Search {
     total: u64,
     next: Option<u32>,
     loading: bool,
+    /// When a filter was changed in the menu.
+    edited: Option<Instant>,
     error: Option<String>,
     started: bool,
 }
@@ -39,6 +45,12 @@ impl Search {
         &self.chosen
     }
 
+    /// The filters of the last search.
+    #[cfg(test)]
+    pub fn searched(&self) -> &Chosen {
+        &self.query.chosen
+    }
+
     pub fn items(&self) -> &[(Arc<Item>, Arc<str>)] {
         &self.items
     }
@@ -46,6 +58,20 @@ impl Search {
     /// Forgets everything, and ignores answers that are still on the way.
     pub fn reset(&mut self) {
         *self = Self { serial: self.serial + 1, ..Self::default() };
+    }
+
+    /// Takes over the words and the filters of a search in the other half of a site.
+    /// Tells whether what was found before is of no use any more.
+    fn follow(&mut self, other: &Self, from: Provider, to: Provider) -> bool {
+        self.text.clone_from(&other.text);
+        let known = |filter: &&Filter| from.filters().iter().any(|f| f.key == filter.key);
+        for Filter { key, .. } in to.filters().iter().filter(known) {
+            match other.chosen.get(key) {
+                Some(values) => self.chosen.insert(key, values.clone()),
+                None => self.chosen.remove(key),
+            };
+        }
+        self.started && (self.text != self.query.text || self.chosen != self.query.chosen)
     }
 
     pub fn receive(&mut self, result: Result<crate::api::Page, String>) {
@@ -108,15 +134,14 @@ impl App {
         }
     }
 
-    /// Goes next to the navigation.
+    /// Goes next to the search box.
     pub fn discover_tools(&mut self, ui: &mut Ui, provider: Provider) {
-        let Some(search) = self.searches.get_mut(&provider) else { return };
-        let mut again = style::icon_button(ui, icons::REFRESH_CW, "Search again").clicked();
+        let search = self.searches.entry(provider).or_default();
+        let mut again = false;
         let count: usize = provider
             .filters()
             .iter()
-            .filter(|filter| !matches!(filter.input, Input::Order(_)))
-            .filter(|filter| !provider.quick().contains(&filter.key))
+            .filter(|filter| is_in_menu(provider, filter))
             .filter_map(|filter| search.chosen.get(filter.key))
             .map(Vec::len)
             .sum();
@@ -130,36 +155,117 @@ impl App {
         let menu = ui.button(title).on_hover_text("Only find certain wallpapers");
         let open = egui::Popup::menu(&menu)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .width(320.0)
-            .show(|ui| filters(ui, provider, &mut search.chosen));
-        // Not with every click, as people tend to change a few at once.
-        again |= open.is_none() && search.started && search.chosen != search.query.chosen;
+            .width(520.0)
+            .show(|ui| {
+                let before = search.chosen.clone();
+                filters(ui, provider, &mut search.chosen);
+                search.chosen != before
+            });
+        if open.as_ref().is_some_and(|menu| menu.inner) {
+            search.edited = Some(Instant::now());
+        }
+        if search.started && search.chosen != search.query.chosen {
+            // Not with every click, as people tend to change a few at once.
+            let since = search.edited.map_or(PAUSE, |edited| edited.elapsed());
+            if open.is_none() || since >= PAUSE {
+                again = true;
+            } else {
+                ui.ctx().request_repaint_after(PAUSE - since);
+            }
+        }
         for filter in provider.filters() {
             if let Input::Order(options) = filter.input {
                 again |= order(ui, filter, options, &mut search.chosen);
             }
         }
-        let response = super::search_box(ui, &mut search.text, "Search");
-        let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
-        again |= response.lost_focus() && (entered || search.text != search.query.text);
         if again {
             self.pictures.retry();
             self.search(provider, 1);
         }
     }
 
-    pub fn discover_count(&self, ui: &mut Ui, provider: Provider) {
-        let Some(search) = self.searches.get(&provider).filter(|search| search.started) else {
-            return;
+    /// Words to look for, and the filters that are on.
+    pub fn discover_search(&mut self, ui: &mut Ui, provider: Provider) {
+        let search = self.searches.entry(provider).or_default();
+        let mut on = Vec::new();
+        for filter in provider.filters().iter().filter(|filter| is_in_menu(provider, filter)) {
+            for value in search.chosen.get(filter.key).into_iter().flatten() {
+                on.push((filter, value.clone()));
+            }
+        }
+        let chips: Vec<_> = on.iter().map(|(filter, value)| name(filter, value)).collect();
+        let half = match (provider.has_both(), provider.is_videos()) {
+            (false, _) => "",
+            (true, false) => " images",
+            (true, true) => " videos",
         };
-        if search.loading {
-            ui.spinner();
-        } else if search.error.is_none() {
-            ui.weak(match search.total {
+        let found = search.started && search.error.is_none();
+        let bar = SearchBar {
+            hint: &format!("Search {}{half}", provider.title()),
+            chips: &chips,
+            busy: search.loading,
+            count: found.then(|| match search.total {
                 1 => "1 result".into(),
                 total => format!("{} results", thousands(total)),
-            });
+            }),
+            again: "Search again",
+            shortcuts: !self.viewer.open,
+        };
+        let Searched { text, removed, mut again } = bar.show(ui, &mut search.text);
+        let entered = ui.input(|input| input.key_pressed(egui::Key::Enter));
+        again |= text.lost_focus() && (entered || search.text != search.query.text);
+        if let Some((filter, value)) = removed.map(|index| &on[index]) {
+            if let Some(values) = search.chosen.get_mut(filter.key) {
+                values.retain(|other| other != value);
+            }
+            search.chosen.retain(|_, values| !values.is_empty());
+            again = true;
         }
+        if again {
+            self.pictures.retry();
+            self.search(provider, 1);
+        }
+    }
+
+    /// Whether a site can be asked for anything.
+    pub fn has_key(&self, provider: Provider) -> bool {
+        let ready = |name| matches!(self.keys.get(name), Some(Ok(Some(_))));
+        provider.key().is_none_or(ready)
+    }
+
+    /// What kind of wallpaper to look for.
+    pub fn discover_kinds(&mut self, ui: &mut Ui, provider: Provider) {
+        if provider.has_both() {
+            let mut videos = provider.is_videos();
+            let options = [(false, icons::IMAGES, "Images"), (true, icons::FILM, "Videos")];
+            if kinds(ui, "half", &mut videos, &options, 220.0) {
+                self.other_half(provider, provider.with_videos(videos));
+            }
+            return;
+        }
+        let quick = provider.filters().iter().find(|filter| provider.quick() == Some(filter.key));
+        let Some(Filter { key, input: Input::One(all), .. }) = quick else { return };
+        let search = self.searches.entry(provider).or_default();
+        let now = search.chosen.get(key).and_then(|values| values.first());
+        let mut current = all.iter().copied().find(|value| now.is_some_and(|now| now == value));
+        let mut options = vec![(None, icons::LAYOUT_GRID, "All")];
+        options.extend(all.iter().map(|value| (Some(*value), type_icon(value), *value)));
+        if kinds(ui, key, &mut current, &options, 348.0) {
+            search.chosen.remove(key);
+            search.chosen.extend(current.map(|value| (*key, vec![value.into()])));
+            self.search(provider, 1);
+        }
+    }
+
+    /// Goes from the pictures of a site to its videos, or back.
+    fn other_half(&mut self, from: Provider, to: Provider) {
+        let mut search = self.searches.remove(&to).unwrap_or_default();
+        let again = self.searches.get(&from).is_some_and(|other| search.follow(other, from, to));
+        self.searches.insert(to, search);
+        if again {
+            self.search(to, 1);
+        }
+        self.page = Page::Discover(to);
     }
 
     pub fn discover_page(&mut self, ui: &mut Ui, provider: Provider) {
@@ -185,10 +291,6 @@ impl App {
             && !self.shelves.get(&library::Kind::Project).is_some_and(|shelf| shelf.scanned)
         {
             self.scan(library::Kind::Project);
-        }
-        let Some(search) = self.searches.get_mut(&provider) else { return };
-        if quick_filters(ui, provider, &mut search.chosen) {
-            self.search(provider, 1);
         }
         let Some(search) = self.searches.get(&provider) else { return };
 
@@ -224,7 +326,7 @@ impl App {
             let downloads = &self.downloads;
             let clicked = grid::show(
                 ui,
-                provider.title(),
+                &format!("{provider:?}"),
                 &mut self.pictures,
                 options,
                 items.len(),
@@ -238,15 +340,9 @@ impl App {
                         badge: match item.kind {
                             Kind::Video => Some((icons::FILM, "Video")),
                             Kind::Workshop => {
-                                let kinds = [
-                                    ("Scene", icons::SPARKLES),
-                                    ("Video", icons::FILM),
-                                    ("Web", icons::GLOBE),
-                                    ("Application", icons::GAMEPAD_2),
-                                ];
-                                let is_one = |name: &str| item.tags.iter().any(|tag| tag == name);
-                                let found = kinds.into_iter().find(|(name, _)| is_one(name));
-                                found.map(|(name, icon)| (icon, name))
+                                let types = ["Scene", "Video", "Web", "Application"];
+                                let is_one = |name: &&str| item.tags.iter().any(|tag| tag == name);
+                                types.into_iter().find(is_one).map(|name| (type_icon(name), name))
                             }
                             Kind::Image => None,
                         },
@@ -366,44 +462,44 @@ impl App {
     }
 }
 
-/// What most people want to choose from, without having to open anything.
-fn quick_filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) -> bool {
-    let keys = provider.quick();
-    if keys.is_empty() {
-        return false;
+/// Something to choose from, of which only icons are left if there is little room.
+fn kinds<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    id: &str,
+    current: &mut T,
+    options: &[style::Choice<'_, T>],
+    width: f32,
+) -> bool {
+    // The search box needs the rest.
+    if ui.available_width() < width + 400.0 {
+        style::segmented_icons(ui, id, current, options)
+    } else {
+        style::segmented(ui, id, current, options, width)
     }
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        for filter in provider.filters().iter().filter(|filter| keys.contains(&filter.key)) {
-            let Input::One(all) = filter.input else { continue };
-            let now = chosen.get(filter.key).and_then(|values| values.first());
-            let mut current = all.iter().copied().find(|value| now.is_some_and(|now| now == value));
-            let mut options = vec![(None, "", "All")];
-            options.extend(all.iter().map(|value| (Some(*value), "", *value)));
-            // A few fill a box, and many have to scroll.
-            let done = if all.len() < 6 {
-                style::segmented(
-                    ui,
-                    filter.key,
-                    &mut current,
-                    &options,
-                    64.0 * options.len() as f32,
-                )
-            } else {
-                style::scrolling(ui, filter.key, |ui| {
-                    style::pills(ui, filter.key, &mut current, &options)
-                })
-            };
-            if done {
-                chosen.remove(filter.key);
-                chosen.extend(current.map(|value| (filter.key, vec![value.into()])));
-                changed = true;
-            }
-        }
-    });
-    ui.add_space(10.0);
-    changed
+}
+
+/// The others have a place of their own.
+fn is_in_menu(provider: Provider, filter: &Filter) -> bool {
+    !matches!(filter.input, Input::Order(_)) && provider.quick() != Some(filter.key)
+}
+
+/// What a filter does, in a few words.
+fn name(filter: &Filter, value: &str) -> String {
+    match filter.input {
+        Input::Switch => filter.title.into(),
+        Input::Number(..) => format!("{} {value} px", filter.title),
+        _ => style::title(value),
+    }
+}
+
+/// Stands for a type of wallpaper in the workshop.
+fn type_icon(tag: &str) -> &'static str {
+    match tag {
+        "Video" => icons::FILM,
+        "Web" => icons::GLOBE,
+        "Application" => icons::GAMEPAD_2,
+        _ => icons::SPARKLES,
+    }
 }
 
 fn order(
@@ -423,14 +519,24 @@ fn order(
     changed
 }
 
+/// For many short words that belong together.
+fn close_together(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing = egui::vec2(2.0, 2.0);
+    spacing.button_padding.x = 8.0;
+    spacing.interact_size.y = 27.0;
+}
+
 fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
     let clear = ui.add_enabled(!chosen.is_empty(), egui::Button::new("Clear all")).clicked();
     if clear {
         chosen.clear();
     }
-    egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
-        let quick = provider.quick();
-        for filter in provider.filters().iter().filter(|filter| !quick.contains(&filter.key)) {
+    // Everything is in sight if the window is high enough.
+    let height = (ui.ctx().content_rect().height() - 240.0).clamp(200.0, 560.0);
+    let area = egui::ScrollArea::vertical().min_scrolled_height(height).max_height(height);
+    area.show(ui, |ui| {
+        for filter in provider.filters().iter().filter(|f| is_in_menu(provider, f)) {
             let values = chosen.entry(filter.key).or_default();
             match filter.input {
                 Input::Order(_) => {}
@@ -460,7 +566,8 @@ fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
                         ui.label(filter.title);
                     });
                 }
-                Input::One(options) if options.len() > 9 => {
+                // Genres are what most people are after, so they are all in sight.
+                Input::One(options) if options.len() > 9 && filter.key != "genre" => {
                     let now = values.first();
                     let mut current =
                         options.iter().copied().find(|option| now.is_some_and(|now| now == option));
@@ -477,6 +584,7 @@ fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
                 Input::One(options) => {
                     ui.label(style::bold(filter.title, 14.0));
                     ui.horizontal_wrapped(|ui| {
+                        close_together(ui);
                         for option in options {
                             let on = values.iter().any(|value| value == option);
                             if ui.selectable_label(on, style::title(option)).clicked() {
@@ -488,6 +596,7 @@ fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
                 Input::Many(options) => {
                     ui.label(style::bold(filter.title, 14.0));
                     ui.horizontal_wrapped(|ui| {
+                        close_together(ui);
                         for option in options {
                             let on = values.iter().any(|value| value == option);
                             if ui.selectable_label(on, style::title(option)).clicked() {
@@ -521,6 +630,38 @@ pub fn thousands(number: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn the_other_half_looks_for_the_same() {
+        let (images, videos) = (Provider::PixabayImages, Provider::PixabayVideos);
+        let one = |value: &str| vec![value.to_string()];
+        let from = Search {
+            text: "lake".into(),
+            chosen: Chosen::from([("category", one("nature")), ("colors", one("blue"))]),
+            ..Search::started(1)
+        };
+        let mut to =
+            Search { chosen: Chosen::from([("order", one("latest"))]), ..Search::default() };
+        // It is going to search anyway when it is shown for the first time.
+        assert!(!to.follow(&from, images, videos));
+        assert_eq!(to.text, "lake");
+        // There are no videos of a certain colour.
+        assert_eq!(to.chosen, Chosen::from([("category", one("nature"))]));
+
+        to.query = Query { text: to.text.clone(), chosen: to.chosen.clone(), page: 1 };
+        to.started = true;
+        assert!(!to.follow(&from, images, videos), "nothing has changed");
+        let other = Search { text: "sea".into(), ..Search::default() };
+        assert!(to.follow(&other, images, videos));
+
+        // What only pictures have is still chosen on the way back.
+        let mut back = from;
+        back.follow(&to, videos, images);
+        assert_eq!(back.text, "sea");
+        assert_eq!(back.chosen, Chosen::from([("colors", one("blue"))]));
+    }
+
     #[test]
     fn thousands() {
         assert_eq!(super::thousands(999), "999");

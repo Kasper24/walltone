@@ -4,7 +4,7 @@ use super::grid::{self, Card, Options};
 use super::pictures::Origin;
 use super::settings::Part;
 use super::style;
-use super::{icons, App, Page, Selection};
+use super::{icons, App, Page, SearchBar, Selection};
 use crate::events::{Event, Pick};
 use crate::library::{self, Filter, Kind, Sorting, Wallpaper};
 use egui::Ui;
@@ -63,16 +63,15 @@ impl App {
         });
     }
 
-    /// Goes next to the navigation.
+    /// Not if there is nothing to find.
+    pub fn can_search_library(&self, kind: Kind) -> bool {
+        let empty = |shelf: &Shelf| shelf.all.is_empty() && shelf.scanned && !shelf.scanning;
+        kind != Kind::Shader && !self.shelves.get(&kind).is_some_and(empty)
+    }
+
+    /// Goes next to the search box.
     pub fn library_tools(&mut self, ui: &mut Ui, kind: Kind) {
-        let Some(shelf) = self.shelves.get_mut(&kind) else { return };
-        if kind == Kind::Shader || shelf.all.is_empty() {
-            return;
-        }
-        let mut rescan = false;
-        if style::icon_button(ui, icons::REFRESH_CW, "Look for new files").clicked() {
-            rescan = true;
-        }
+        let shelf = self.shelves.entry(kind).or_default();
         if shelf.tags.len() > 1 {
             let count = shelf.filter.tags.len();
             let icon = icons::TAG;
@@ -90,22 +89,32 @@ impl App {
         }
         let sorting = &mut shelf.filter.sorting;
         style::choice(ui, "sorting", sorting, &Sorting::ALL, |s| s.title().into());
-        super::search_box(ui, &mut shelf.filter.text, "Search by name");
-        if rescan {
-            self.pictures.retry();
-            self.scan(kind);
-        }
     }
 
-    /// How many there are, for next to the tabs.
-    pub fn library_count(&self, ui: &mut Ui, kind: Kind) {
-        let Some(shelf) = self.shelves.get(&kind) else { return };
-        if shelf.scanning {
-            ui.spinner();
-        }
+    /// Words to look for, and the tags that were chosen.
+    pub fn library_search(&mut self, ui: &mut Ui, kind: Kind) {
+        let shelf = self.shelves.entry(kind).or_default();
         let (shown, all) = (shelf.shown.len(), shelf.all.len());
-        if all > 0 {
-            ui.weak(if shown == all { all.to_string() } else { format!("{shown} of {all}") });
+        let count = if shown == all { all.to_string() } else { format!("{shown} of {all}") };
+        let bar = SearchBar {
+            hint: match kind {
+                Kind::Image => "Search your images",
+                Kind::Video => "Search your videos",
+                Kind::Project | Kind::Shader => "Search your wallpapers",
+            },
+            chips: &shelf.filter.tags,
+            busy: shelf.scanning,
+            count: (all > 0).then_some(count),
+            again: "Look for new files",
+            shortcuts: !self.viewer.open,
+        };
+        let searched = bar.show(ui, &mut shelf.filter.text);
+        if let Some(index) = searched.removed {
+            shelf.filter.tags.remove(index);
+        }
+        if searched.again {
+            self.pictures.retry();
+            self.scan(kind);
         }
     }
 

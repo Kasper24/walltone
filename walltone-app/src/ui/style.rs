@@ -343,6 +343,25 @@ pub fn icon_button_at(ui: &Ui, rect: Rect, id: Id, icon: &str, about: &str) -> R
     response.on_hover_text(about)
 }
 
+/// For inside of something else.
+pub fn small_icon_button(ui: &mut Ui, icon: &str, about: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    paint_icon_button(ui, rect, &response, icon, about, Color32::TRANSPARENT);
+    response.on_hover_text(about)
+}
+
+/// Something that was chosen, to click away.
+pub fn chip(ui: &mut Ui, label: Label, about: &str) -> Response {
+    let palette = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(label.width() + 18.0, 26.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), about));
+    let hover = ease(ui, response.id, response.hovered(), 0.12);
+    ui.painter().rect_filled(rect, 8, mix(palette.button, palette.hovered, hover));
+    focus_ring(ui, &response, rect, 8);
+    label.paint(ui.painter(), rect.center(), palette.text);
+    response.on_hover_text(about)
+}
+
 fn paint_icon_button(
     ui: &Ui,
     rect: Rect,
@@ -411,13 +430,17 @@ pub fn pills<T: PartialEq + Copy>(
     current: &mut T,
     options: &[Choice<'_, T>],
 ) -> bool {
-    tabs(ui, id, current, options, None)
+    tabs(ui, id, current, options, None, false)
 }
 
 /// Something wide that scrolls sideways, with a button for those without a wheel.
 pub fn scrolling<R>(ui: &mut Ui, id: &str, contents: impl FnOnce(&mut Ui) -> R) -> R {
     let id = ui.id().with((id, "scrolling"));
-    let width = ui.available_width() - 44.0;
+    // The button only needs room if there was more than fits the last time.
+    let wide = id.with("wide");
+    let was = ui.data(|data| data.get_temp::<f32>(wide)).unwrap_or_default();
+    let room = ui.available_width();
+    let width = if was > room { room - 44.0 } else { room };
     ui.style_mut().always_scroll_the_only_direction = true;
     // Clicks arrive after what they are for has been drawn.
     let by = ui.data_mut(|data| data.remove_temp::<f32>(id)).unwrap_or_default();
@@ -433,7 +456,11 @@ pub fn scrolling<R>(ui: &mut Ui, id: &str, contents: impl FnOnce(&mut Ui) -> R) 
             result
         });
     let (all, seen) = (output.content_size.x, output.inner_rect.width());
-    if all > seen + 1.0 {
+    if all != was {
+        ui.data_mut(|data| data.insert_temp(wide, all));
+        ui.ctx().request_repaint();
+    }
+    if was > room && all > seen + 1.0 {
         let at_end = output.state.offset.x + seen >= all - 1.0;
         let (icon, about) = match at_end {
             true => (icons::CHEVRON_LEFT, "Back to the start"),
@@ -456,7 +483,17 @@ pub fn segmented<T: PartialEq + Copy>(
     options: &[Choice<'_, T>],
     width: f32,
 ) -> bool {
-    tabs(ui, id, current, options, Some(width))
+    tabs(ui, id, current, options, Some(width), false)
+}
+
+/// The same with nothing but icons, which tell what they mean when pointed at.
+pub fn segmented_icons<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    id: &str,
+    current: &mut T,
+    options: &[Choice<'_, T>],
+) -> bool {
+    tabs(ui, id, current, options, Some(36.0 * options.len() as f32 + 6.0), true)
 }
 
 fn tabs<T: PartialEq + Copy>(
@@ -465,14 +502,17 @@ fn tabs<T: PartialEq + Copy>(
     current: &mut T,
     options: &[Choice<'_, T>],
     width: Option<f32>,
+    only_icons: bool,
 ) -> bool {
     let palette = palette(ui);
     let id = ui.id().with(id);
     let height = 34.0;
     let gap = 4.0;
     let inset = if width.is_some() { 3.0 } else { 0.0 };
-    let texts: Vec<_> =
-        options.iter().map(|(_, icon, text)| Label::new(ui, icon, text, font(13.5))).collect();
+    let texts: Vec<_> = options
+        .iter()
+        .map(|(_, icon, text)| Label::new(ui, icon, if only_icons { "" } else { text }, font(13.5)))
+        .collect();
     let count = options.len() as f32;
     let texts_width: f32 = texts.iter().map(Label::width).sum();
     let padding = if ui.available_width() < texts_width + 30.0 * count { 17.0 } else { 26.0 };
@@ -506,10 +546,13 @@ fn tabs<T: PartialEq + Copy>(
     let mut changed = false;
     for (((value, _, label), text), rect) in options.iter().zip(texts).zip(rects) {
         let selected = value == current;
-        let response = ui.interact(rect, id.with(label), Sense::click());
+        let mut response = ui.interact(rect, id.with(label), Sense::click());
         response.widget_info(|| {
             WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, *label)
         });
+        if only_icons {
+            response = response.on_hover_text(*label);
+        }
         let hover = ease(ui, response.id, response.hovered() && !selected, 0.12);
         if hover > 0.0 {
             ui.painter().rect_filled(rect, RADIUS, palette.button.gamma_multiply(hover));
@@ -657,6 +700,9 @@ pub fn centered_row(ui: &mut Ui, id: &str, height: f32, contents: impl FnOnce(&m
 
 /// `date_added` becomes `Date added`.
 pub fn title(name: &str) -> String {
+    if name.starts_with(char::is_uppercase) {
+        return name.into();
+    }
     let name = name.replace(['_', '-'], " ");
     let mut chars = name.chars();
     chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())

@@ -27,7 +27,7 @@ use crate::settings::{Settings, Store};
 use backdrop::{Backdrop, Strength};
 use details::{Download, SteamRequest, ThemeState};
 use discover::Search;
-use egui::{pos2, vec2, Align, Align2, Context, Frame, Key, Layout, Margin, Rect, Ui};
+use egui::{pos2, vec2, Align, Align2, Context, Frame, Key, Layout, Margin, Rect, Sense, Ui};
 use library::Shelf;
 use pictures::{Origin, Pictures};
 use settings::Part;
@@ -65,12 +65,16 @@ struct Toast {
 
 /// The space around everything.
 const MARGIN: f32 = 28.0;
+/// The height of the row with the search box.
+const BAR: f32 = 36.0;
 
 pub struct App {
     page: Page,
     /// Where to go back to.
     last_library: Kind,
     last_provider: Provider,
+    /// Whether to go to the videos of sites that also have pictures.
+    videos: bool,
     focused: bool,
     store: Store,
     settings: Settings,
@@ -148,6 +152,7 @@ impl App {
             page: Page::Library(first),
             last_library: first,
             last_provider: Provider::Wallhaven,
+            videos: false,
             focused: true,
             store,
             settings,
@@ -462,7 +467,12 @@ impl App {
     fn page_changed(&mut self) {
         match self.page {
             Page::Library(kind) => self.last_library = kind,
-            Page::Discover(provider) => self.last_provider = provider,
+            Page::Discover(provider) => {
+                self.last_provider = provider;
+                if provider.has_both() {
+                    self.videos = provider.is_videos();
+                }
+            }
             _ => {}
         }
         self.viewer.open = false;
@@ -500,11 +510,11 @@ impl App {
         }
     }
 
+    /// Where one is, what part of it, and what to look for there.
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.set_min_height(42.0);
-            let narrow = style::is_narrow(ui);
-            ui.spacing_mut().item_spacing.x = if narrow { 20.0 } else { 26.0 };
+            ui.spacing_mut().item_spacing.x = if style::is_narrow(ui) { 20.0 } else { 26.0 };
             let library = matches!(self.page, Page::Library(_));
             if style::heading_link(ui, library, "Library").clicked() && !library {
                 self.page = Page::Library(self.last_library);
@@ -518,68 +528,88 @@ impl App {
                 self.page = Page::Slideshow;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if narrow {
-                    ui.spacing_mut().combo_width = 116.0;
-                }
                 if style::icon_button(ui, icons::SETTINGS, "Settings").clicked()
                     && !matches!(self.page, Page::Settings(_))
                 {
                     self.page = Page::Settings(Part::General);
                 }
-                match self.page {
-                    Page::Library(kind) => self.library_tools(ui, kind),
-                    Page::Discover(provider) => self.discover_tools(ui, provider),
-                    _ => {}
-                }
             });
         });
         ui.add_space(6.0);
-        if self.page != Page::Slideshow {
-            self.tabs(ui);
-            ui.add_space(10.0);
+        if self.page == Page::Slideshow {
+            return;
+        }
+        self.page_tabs(ui);
+        if self.can_search() {
+            ui.add_space(6.0);
+            let size = vec2(ui.available_width(), BAR);
+            // What is on the right comes first, and the search box gets the rest.
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                self.search_row(ui);
+            });
+        }
+        ui.add_space(10.0);
+    }
+
+    fn can_search(&self) -> bool {
+        match self.page {
+            Page::Library(kind) => self.can_search_library(kind),
+            Page::Discover(provider) => self.has_key(provider),
+            Page::Slideshow | Page::Settings(_) => false,
         }
     }
 
-    /// The parts of a page.
-    fn tabs(&mut self, ui: &mut Ui) {
-        let tabs = |ui: &mut Ui, id: &str, page: &mut Page, all: &[style::Choice<'_, Page>]| {
-            style::pills(ui, id, page, all);
-        };
-        ui.horizontal(|ui| {
-            style::scrolling(ui, "tabs", |ui| match self.page {
-                Page::Library(kind) => {
-                    let all = [
-                        (Page::Library(Kind::Image), icons::IMAGES, "Images"),
-                        (Page::Library(Kind::Video), icons::FILM, "Videos"),
-                        (Page::Library(Kind::Project), icons::GAMEPAD_2, "Wallpaper Engine"),
-                        (Page::Library(Kind::Shader), icons::SPARKLES, "Animated"),
-                    ];
-                    tabs(ui, "library", &mut self.page, &all);
-                    ui.add_space(6.0);
-                    self.library_count(ui, kind);
+    fn search_row(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if style::is_narrow(ui) {
+            ui.spacing_mut().combo_width = 116.0;
+        }
+        match self.page {
+            Page::Library(kind) => {
+                self.library_tools(ui, kind);
+                self.library_search(ui, kind);
+            }
+            Page::Discover(provider) => {
+                self.discover_tools(ui, provider);
+                self.discover_kinds(ui, provider);
+                // The other half of a site may have been chosen just now.
+                if self.page == Page::Discover(provider) {
+                    self.discover_search(ui, provider);
                 }
-                Page::Discover(provider) => {
-                    let all = Provider::ALL.map(|provider| {
-                        let icon = match provider {
-                            Provider::PexelsVideos | Provider::PixabayVideos => icons::FILM,
-                            Provider::Workshop => icons::GAMEPAD_2,
-                            Provider::Wallhaven => icons::MOUNTAIN,
-                            _ => icons::CAMERA,
-                        };
-                        (Page::Discover(provider), icon, provider.title())
-                    });
-                    tabs(ui, "discover", &mut self.page, &all);
-                    ui.add_space(6.0);
-                    self.discover_count(ui, provider);
-                }
-                Page::Settings(_) => {
-                    let all =
-                        Part::ALL.map(|part| (Page::Settings(part), part.icon(), part.title()));
-                    tabs(ui, "settings", &mut self.page, &all);
-                }
-                Page::Slideshow => {}
-            });
+            }
+            Page::Slideshow | Page::Settings(_) => {}
+        }
+    }
+
+    fn page_tabs(&mut self, ui: &mut Ui) {
+        style::scrolling(ui, "tabs", |ui| match self.page {
+            Page::Library(_) => {
+                let all = [
+                    (Page::Library(Kind::Image), icons::IMAGES, "Images"),
+                    (Page::Library(Kind::Video), icons::FILM, "Videos"),
+                    (Page::Library(Kind::Project), icons::GAMEPAD_2, "Wallpaper Engine"),
+                    (Page::Library(Kind::Shader), icons::SPARKLES, "Animated"),
+                ];
+                style::pills(ui, "library", &mut self.page, &all);
+            }
+            Page::Discover(provider) => {
+                let videos = if provider.has_both() { provider.is_videos() } else { self.videos };
+                let sites = Provider::ALL.into_iter().filter(|site| !site.is_videos());
+                let all = sites.map(|site| {
+                    let icon = match site {
+                        Provider::Workshop => icons::GAMEPAD_2,
+                        Provider::Wallhaven => icons::MOUNTAIN,
+                        _ => icons::CAMERA,
+                    };
+                    (Page::Discover(site.with_videos(videos)), icon, site.title())
+                });
+                style::pills(ui, "discover", &mut self.page, &all.collect::<Vec<_>>());
+            }
+            Page::Settings(_) => {
+                let all = Part::ALL.map(|part| (Page::Settings(part), part.icon(), part.title()));
+                style::pills(ui, "settings", &mut self.page, &all);
+            }
+            Page::Slideshow => {}
         });
     }
 
@@ -593,7 +623,7 @@ impl App {
         let (place, offset) = if self.viewer.open {
             (Align2::CENTER_TOP, vec2(0.0, 20.0))
         } else {
-            (Align2::RIGHT_TOP, vec2(-MARGIN, 84.0))
+            (Align2::RIGHT_TOP, vec2(-MARGIN, 172.0))
         };
         let area = egui::Area::new("toasts".into()).order(egui::Order::Foreground);
         area.anchor(place, offset).show(context, |ui| {
@@ -708,20 +738,80 @@ impl Drop for App {
     }
 }
 
-fn search_box(ui: &mut Ui, text: &mut String, hint: &str) -> egui::Response {
-    let width = (ui.available_width() - 34.0).clamp(90.0, 260.0);
-    let edit = egui::TextEdit::singleline(text)
-        .hint_text(format!("{}  {hint}", icons::SEARCH))
-        .desired_width(width)
-        .vertical_align(Align::Center)
-        .min_size(vec2(0.0, 36.0))
-        .margin(vec2(13.0, 8.0));
-    let response = ui.add(edit);
-    let find = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::F);
-    if ui.input_mut(|input| input.consume_shortcut(&find)) {
-        response.request_focus();
+/// What the search box has to say.
+struct SearchBar<'a> {
+    /// Names what is searched.
+    hint: &'a str,
+    /// The filters that are on.
+    chips: &'a [String],
+    busy: bool,
+    count: Option<String>,
+    /// What the button that starts over does.
+    again: &'a str,
+    /// Not while something else is in front of it.
+    shortcuts: bool,
+}
+
+struct Searched {
+    text: egui::Response,
+    /// The filter that somebody has had enough of.
+    removed: Option<usize>,
+    again: bool,
+}
+
+impl SearchBar<'_> {
+    /// Takes all the room there is.
+    fn show(self, ui: &mut Ui, text: &mut String) -> Searched {
+        let palette = style::palette(ui);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
+        ui.painter().rect_filled(rect, 12, ui.visuals().text_edit_bg_color());
+        let inside = egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(4.0, 0.0)))
+            .layout(Layout::right_to_left(Align::Center));
+        let ui = &mut ui.new_child(inside);
+        ui.spacing_mut().item_spacing.x = 6.0;
+
+        let mut again = style::small_icon_button(ui, icons::REFRESH_CW, self.again).clicked();
+        again |= self.shortcuts && ui.input(|input| input.key_pressed(Key::F5));
+        if self.busy {
+            ui.spinner();
+        } else if let Some(count) = self.count {
+            ui.weak(count);
+        }
+        ui.add_space(4.0);
+
+        let mut removed = None;
+        for (index, chip) in self.chips.iter().enumerate() {
+            let label = style::Label::new(ui, icons::X, chip, style::font(12.5));
+            // There has to be room left to type.
+            if ui.available_width() < label.width() + 232.0 {
+                ui.weak(format!("+{}", self.chips.len() - index));
+                break;
+            }
+            if style::chip(ui, label, &format!("Remove {chip}")).clicked() {
+                removed = Some(index);
+            }
+        }
+
+        let edit = egui::TextEdit::singleline(text)
+            .hint_text(self.hint)
+            .desired_width(ui.available_width() - 44.0)
+            .frame(false)
+            .vertical_align(Align::Center)
+            .min_size(vec2(0.0, BAR))
+            .margin(Margin { left: 34, right: 10, top: 8, bottom: 8 });
+        let text = ui.add(edit);
+        let place = rect.left_center() + vec2(22.0, 0.0);
+        let color = if text.has_focus() { palette.text } else { palette.weak };
+        let font = style::icon_font(15.0);
+        ui.painter().text(place, Align2::CENTER_CENTER, icons::SEARCH, font, color);
+        style::focus_ring(ui, &text, rect, 12);
+        let find = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::F);
+        if self.shortcuts && ui.input_mut(|input| input.consume_shortcut(&find)) {
+            text.request_focus();
+        }
+        Searched { text, removed, again }
     }
-    response
 }
 
 fn file_name(path: &str) -> String {

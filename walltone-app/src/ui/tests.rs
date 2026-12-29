@@ -36,6 +36,8 @@ fn root() -> PathBuf {
             ("XDG_CACHE_HOME", root.join("cache")),
             ("XDG_CONFIG_HOME", root.join("config")),
             ("DBUS_SESSION_BUS_ADDRESS", root.join("no-bus")),
+            // Nobody is asked for anything, even if a test starts a search.
+            ("HTTPS_PROXY", "http://127.0.0.1:9".into()),
         ] {
             std::env::set_var(name, value);
         }
@@ -192,6 +194,77 @@ fn finding_and_selecting_a_wallpaper() {
     window.harness.step();
     window.harness.step();
     assert!(window.has("Desert") && !window.has("Forest"));
+    window.wait_for("1 of 3");
+
+    // Somebody has put another one there.
+    let folder = root().join("library/pictures");
+    fs::copy(folder.join("Desert.png"), folder.join("Desert at night.png")).unwrap();
+    window.harness.key_press(Key::F5);
+    window.wait_for("Desert at night");
+    window.wait_for("2 of 4");
+    fs::remove_file(folder.join("Desert at night.png")).unwrap();
+    window.click("Look for new files");
+    window.wait_for("1 of 3");
+}
+
+#[cfg(unix)]
+#[test]
+fn search_is_only_there_if_there_is_something_to_find() {
+    let mut window = Window::open("rows", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.wait_for("Look for new files");
+    window.click("Videos");
+    window.wait_for("No videos yet");
+    window.harness.run_steps(2);
+    assert!(!window.has("Look for new files"));
+    window.click("Animated");
+    assert!(!window.has("Look for new files"));
+    window.harness.state_mut().page = Page::Discover(Provider::PexelsImages);
+    window.wait_for("Get a key");
+    assert!(!window.has("Search again"));
+}
+
+/// Nothing may be cut off or lie on top of something else, however small the window is.
+#[test]
+fn the_header_fits() {
+    let mut window = Window::open("header", |_, _| ());
+    let app = window.harness.state_mut();
+    for provider in Provider::ALL {
+        if let Some(key) = provider.key() {
+            app.keys.insert(key, Ok(Some("key".into())));
+        }
+        app.searches.insert(provider, Search::started(1));
+    }
+    for width in [820.0, 999.0, 1000.0, 1100.0, 1240.0, 1900.0] {
+        window.harness.set_size(vec2(width, 520.0));
+        for provider in Provider::ALL {
+            window.harness.state_mut().page = Page::Discover(provider);
+            window.harness.run_steps(3);
+            let harness = &window.harness;
+            let rect = |label: &str| {
+                let node = harness.query_all_by_label(label).next();
+                node.unwrap_or_else(|| panic!("no {label} at {width}")).rect()
+            };
+            let text = harness.get_by_role(egui::accesskit::Role::TextInput).rect();
+            assert!(text.width() >= 180.0, "{provider:?} at {width}: {text:?}");
+            let mut row = vec![text, rect("Search again")];
+            if provider.has_both() {
+                row.extend([rect("Images"), rect("Videos")]);
+            }
+            let menu = harness.query_all_by_label_contains(icons::SLIDERS_HORIZONTAL).next();
+            row.push(menu.expect("the filters").rect());
+            for (left, right) in row.iter().zip(&row[1..]) {
+                assert!(left.right() <= right.left(), "{provider:?} at {width}: {row:?}");
+            }
+            assert!(row.last().unwrap().right() <= width - MARGIN + 1.0);
+            let tabs = ["Wallhaven", "Unsplash", "Pexels", "Pixabay", "Steam Workshop"];
+            for (above, tab) in std::iter::repeat(rect("Library")).zip(tabs.map(rect)) {
+                assert!(above.bottom() <= tab.top() && tab.bottom() <= text.top());
+                assert!(tab.right() <= width - MARGIN, "{tab:?} at {width}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -256,6 +329,78 @@ fn search_results() {
         harness.query_by_label_contains("Could not download Photo b").is_some()
     });
     assert!(window.harness.state().downloads.is_empty());
+}
+
+#[test]
+fn images_and_videos_of_a_site() {
+    let mut window = Window::open("halves", |_, _| ());
+    let app = window.harness.state_mut();
+    app.keys.insert("apiKeys.pexels", Ok(Some("key".into())));
+    app.keys.insert("apiKeys.pixabay", Ok(Some("key".into())));
+    app.page = Page::Discover(Provider::Unsplash);
+    window.harness.run_steps(2);
+    // This one has nothing but pictures.
+    assert!(!window.has("Videos"));
+    for (label, page) in [
+        ("Pexels", Provider::PexelsImages),
+        ("Videos", Provider::PexelsVideos),
+        // Whoever looks for videos does so everywhere.
+        ("Pixabay", Provider::PixabayVideos),
+        ("Unsplash", Provider::Unsplash),
+        ("Pexels", Provider::PexelsVideos),
+        ("Images", Provider::PexelsImages),
+        ("Pixabay", Provider::PixabayImages),
+    ] {
+        window.click(label);
+        assert_eq!(window.harness.state().page, Page::Discover(page), "{label}");
+    }
+}
+
+#[test]
+fn kinds_of_workshop_wallpapers() {
+    let mut window = Window::open("kinds", |_, _| ());
+    let app = window.harness.state_mut();
+    app.keys.insert("apiKeys.wallpaperEngine", Ok(Some("key".into())));
+    app.searches.insert(Provider::Workshop, Search::started(1));
+    app.page = Page::Discover(Provider::Workshop);
+    let one = |harness: &Harness<'static, App>, key: &str| {
+        let searched = harness.state().searches[&Provider::Workshop].searched();
+        searched.get(key).and_then(|values| values.first().cloned())
+    };
+    window.click("Scene");
+    assert_eq!(one(&window.harness, "type").as_deref(), Some("Scene"));
+
+    // Genres are in the menu, which does not have to be closed to see what they find.
+    assert!(!window.has("Landscape"));
+    window.click(&format!("{} Filters", icons::SLIDERS_HORIZONTAL));
+    window.click("Landscape");
+    assert_eq!(one(&window.harness, "genre"), None, "somebody may want to choose more");
+    window.wait("the search", |harness| one(harness, "genre").as_deref() == Some("Landscape"));
+    assert!(window.has("Landscape"));
+    assert_eq!(one(&window.harness, "type").as_deref(), Some("Scene"));
+    window.wait_for(&format!("{} Filters (1)", icons::SLIDERS_HORIZONTAL));
+
+    // The menu is in front of the types while it is open.
+    window.harness.key_press(Key::Escape);
+    window.harness.run_steps(3);
+    assert!(!window.has("Landscape"));
+    window.click("All");
+    assert_eq!(one(&window.harness, "type"), None);
+    assert_eq!(one(&window.harness, "genre").as_deref(), Some("Landscape"));
+
+    // What is on can be taken off again without the menu.
+    window.click("Scene");
+    window.click("Remove Landscape");
+    assert_eq!(one(&window.harness, "genre"), None);
+    assert_eq!(one(&window.harness, "type").as_deref(), Some("Scene"));
+    window.harness.run_steps(2);
+    assert!(!window.has("Remove Landscape") && !window.has("Remove Scene"));
+
+    // Only icons are left in a small window, but they still have names.
+    window.harness.set_size(vec2(820.0, 560.0));
+    window.harness.run_steps(3);
+    window.click("Web");
+    assert_eq!(one(&window.harness, "type").as_deref(), Some("Web"));
 }
 
 #[cfg(unix)]
