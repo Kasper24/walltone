@@ -5,14 +5,30 @@ It automatically generates beautiful color themes from your wallpapers, and lets
 
 ![Walltone Screenshot](./assets//screenshot.png)
 
+Walltone comes as three programs. `walltone-app` and `walltone-runtime` are also meant for Windows and macOS, but have [hardly been tried there](./walltone-runtime/README.md#platforms) yet.
+
+| | |
+| --- | --- |
+| `walltone` | The original app, made with Electron and React |
+| `walltone-app` | A native version of it, made with Rust, which uses less memory |
+| [`walltone-runtime`](./walltone-runtime) | The wallpaper itself, which both of them control and which keeps running without them. It has a command line of its own |
+
+Both apps use the same settings, so you can switch between them.
+
 ---
 
 ## 🚀 Features
 
 - **Multi-Format Wallpapers:**
-  - Static images (JPG, PNG, WebP, etc.) via swaybg
-  - Video wallpapers (MP4, MKV, WebM) via mpvpaper
+  - Static images (JPG, PNG, WebP, etc.)
+  - Video wallpapers (MP4, MKV, WebM), with sound if you want it
+  - Shaders, built in or your own (`walltone-app` and `walltone-runtime`)
   - Animated wallpapers from Wallpaper Engine (Steam Workshop)
+
+- **Transitions and effects** (`walltone-app` and `walltone-runtime`):
+  - Fade, wipe, slide, circle, wave, burn, ripple, glitch and more between wallpapers
+  - Blur, dim, tint, vignette, grain and colour adjustments
+  - Slideshows of folders
 
 - **Online Sources:**
   - Browse and download from [Pexels](https://pexels.com), [Unsplash](https://unsplash.com), [Wallhaven](https://wallhaven.cc), and Wallpaper Engine
@@ -25,6 +41,11 @@ It automatically generates beautiful color themes from your wallpapers, and lets
 - **Template Engine:**
   - Use templates with placeholders like `${theme.base16.dark.base00}`
   - Supports full JS evaluation (e.g. `${chroma.color(theme.material.dark.primary).darken(0.3)}`)
+  - `walltone-app` has no JS engine, and supports [what templates commonly use](#templates-in-walltone-app)
+
+- **A Look That Follows Your Wallpaper** (`walltone-app`):
+  - The window takes its colors from what is on your screen, or from what you are looking at
+  - See the exact effects, colors and transitions on a wallpaper before you set it
 
 - **Multi-Monitor Support:**
   - Configure wallpapers per display
@@ -51,13 +72,10 @@ It automatically generates beautiful color themes from your wallpapers, and lets
 **System Requirements:**
 
 - Linux distribution
-- Node.js 18+ and npm/yarn
-- [`swaybg`](https://github.com/swaywm/swaybg) - for static images
-- [`mpvpaper`](https://github.com/GhostNaN/mpvpaper) - for video wallpapers
+- Node.js 18+ and npm/yarn - for building `walltone`
+- Rust 1.89+, `clang` and the development files of FFmpeg and ALSA - for building `walltone-app` and `walltone-runtime`
 - [`linux-wallpaperengine`](https://github.com/catsout/wallpaper-engine-kde-plugin) - for Wallpaper Engine
-- [`cage`](https://github.com/cage-kiosk/cage) -  runs wallpapers in an isolated, invisible Wayland session specifically so we can screenshot them without affecting the user’s desktop
-- [`grim`](https://github.com/emersion/grim) - takes a screenshot of the wallpaper running inside cage
-- [`ffmpeg`](https://github.com/FFmpeg/FFmpeg) - generate thumbnails for video files
+- [`ffmpeg`](https://github.com/FFmpeg/FFmpeg) - video wallpapers, and thumbnails for video files
 - [`steamcmd`](https://developer.valvesoftware.com/wiki/SteamCMD) - for download wallpaper engine wallpapers
 
 ### Arch Linux (AUR)
@@ -86,6 +104,9 @@ nix profile install github:Kasper24/walltone
 
 # Or run directly
 nix run github:Kasper24/walltone
+
+# The native app
+nix run github:Kasper24/walltone#walltone-native
 ```
 
 #### Using the flake in your own configuration
@@ -99,8 +120,15 @@ inputs.walltone.url = "github:Kasper24/walltone";
 Then use in your configuration:
 
 ```nix
-environment.systemPackages = [ inputs.walltone.packages.${pkgs.system}.default ];
+environment.systemPackages = [
+  inputs.walltone.packages.${pkgs.system}.default
+  # The native app, and `walltone-runtime` for the command line
+  inputs.walltone.packages.${pkgs.system}.walltone-native
+];
 ```
+
+Do not add `inputs.nixpkgs.follows` with a nixpkgs older than your system. Graphics drivers come
+from the system, and programs built with an older glibc cannot load them.
 
 ---
 
@@ -111,8 +139,9 @@ Walltone can be built from source on any Linux system:
 ```sh
 git clone https://github.com/Kasper24/walltone.git
 cd walltone
+cargo build --release   # walltone-app and walltone-runtime, in target/release
 npm install
-npm run make
+npm run make            # walltone, which takes walltone-runtime from target/release
 ```
 
 ---
@@ -149,6 +178,28 @@ Your daily workflow is a simple three-step process:
     - **Switch** to the `Base16` or `Material You` tabs in the preview dialog to see the auto-generated color scheme.
     - **Customize** colors with the built-in color picker and export the theme for your other applications.
 
+### 3. After Logging In
+
+The wallpaper has to be started again when you log in. Either turn on `Settings` →
+`Bring the wallpaper back when I log in` in `walltone-app`, or have your compositor run one of these:
+
+- `walltone-app restore` brings back whatever was showing, including Wallpaper Engine
+- `walltone-runtime daemon` does the same without Wallpaper Engine
+
+### Templates in `walltone-app`
+
+| | |
+| --- | --- |
+| Colours | `${theme.base16.dark.base00}`, `${theme.material.light.primary}` |
+| Changing them | `.darken(1)`, `.brighten(1)`, `.saturate(1)`, `.desaturate(1)`, `.alpha(0.5)` |
+| Writing them | `.hex()`, `.hex("rgba")`, `.hex("argb")`, `.css()`, `.css("hsl")`, `.rgb()`, `.rgba()`, `.hsl()`, `.luminance()`, `.r`, `.g`, `.b`, `.a` |
+| Text | `.slice()`, `.replace()`, `.replaceAll()`, `.toUpperCase()`, `.toLowerCase()`, `.trim()`, `.join()` |
+| Numbers | `+ - * /`, `.toFixed()`, `Math.round()`, `floor`, `ceil`, `abs`, `min`, `max` |
+| The wallpaper | `${wallpaper.id}`, `${wallpaper.name}` |
+| Other colours | `${chroma.color("#3a7bd5").darken(1)}` |
+
+`$${` is a plain `${`. Anything else that JavaScript could do is refused with a message that says what and where.
+
 ---
 
 ## 🏗️ Development
@@ -168,6 +219,10 @@ Your daily workflow is a simple three-step process:
 │       ├── lib/                 # Frontend utility functions
 │       ├── styles/              # Global styles and Tailwind CSS config
 │       └── tabs/                # Components for each main application tab
+├── walltone-app/                # Native app, made with egui
+├── walltone-protocol/           # Messages between the apps and the daemon
+├── walltone-runtime/            # The wallpaper daemon and its command line
+├── packaging/                   # Nix and Arch Linux packages
 ├── forge.config.ts              # Electron Forge build & packaging config
 ├── vite.*.config.ts             # Vite configurations for different parts of the app
 ├── package.json                 # Project dependencies and scripts
@@ -190,8 +245,24 @@ npm run format:check
 npm run lint:check
 
 # Typing checks
-npm run link:types
+npm run ts:check
 ```
+
+### The Rust Side
+
+`nix develop` has everything needed, including the libraries that are opened at run time.
+
+```bash
+# The native app, and the daemon next to it, which it starts by itself
+cargo build && cargo run -p walltone-app
+
+# Checks
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test --workspace
+```
+
+`npm run start` uses `walltone-runtime` from `target/release` or `target/debug` if it is there, and the installed one otherwise.
 
 ### 🛠️ Built With
 
@@ -201,6 +272,9 @@ npm run link:types
 - **[Shadcn/ui](https://ui.shadcn.com)** - Beautiful component library
 - **[TypeScript](https://typescriptlang.org)** - Type safety
 - **[tRPC](https://trpc.io)** - End-to-end typesafe APIs
+- **[egui](https://github.com/emilk/egui)** - User interface of the native app
+- **[wgpu](https://wgpu.rs)** - Draws the wallpapers
+- **[Lucide](https://lucide.dev)** and **[Geist](https://vercel.com/font)** - Icons and fallback font of the native app
 
 ---
 
