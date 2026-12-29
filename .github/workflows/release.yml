@@ -17,8 +17,14 @@ jobs:
           node-version: 20
       - name: Install dependencies
         run: npm ci
+      - name: Build the wallpaper daemon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
+          cargo build --release --locked -p walltone-runtime
       - name: Build .deb package
-        run: npm run make -- --targets=@electron-forge/maker-deb
+        run: npm run make -- --targets=deb
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
@@ -31,13 +37,24 @@ jobs:
       image: fedora:latest
     steps:
       - name: Install build dependencies in container
-        run: dnf install -y nodejs npm git && dnf groupinstall -y "C Development Tools and Libraries"
+        run: dnf install -y nodejs npm git cargo clang alsa-lib-devel ffmpeg-free-devel wayland-devel && dnf groupinstall -y "C Development Tools and Libraries"
       - name: Checkout code
         uses: actions/checkout@v4
       - name: Install dependencies
         run: npm ci
+      - name: Build the wallpaper daemon
+        run: cargo build --release --locked -p walltone-runtime
+      # Since version 4.20 rpm builds in a directory of its own, where
+      # electron-installer-redhat 3 does not put the files.
+      - name: Let rpm find the files
+        run: |
+          cat > ~/.rpmmacros <<'EOF'
+          %__spec_install_pre %{___build_pre}\
+          cd "%{_topdir}/BUILD"\
+          %{nil}
+          EOF
       - name: Build .rpm package
-        run: npm run make -- --targets=@electron-forge/maker-rpm
+        run: npm run make -- --targets=rpm
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
@@ -55,9 +72,38 @@ jobs:
           node-version: 20
       - name: Install dependencies
         run: npm ci
+      - name: Build the wallpaper daemon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
+          cargo build --release --locked -p walltone-runtime
       - name: Build .zip package
-        run: npm run make -- --targets=@electron-forge/maker-zip
+        run: npm run make -- --targets=zip
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
           files: out/make/zip/linux/*.zip
+
+  build-native:
+    name: Build the native app
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Build the app and the wallpaper daemon
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
+          cargo build --release --locked
+      - name: Pack
+        run: |
+          mkdir walltone-native
+          cp target/release/walltone-app target/release/walltone-runtime \
+            walltone-app/walltone-app.desktop assets/icon.png LICENSE walltone-native/
+          tar czf walltone-native-linux-x86_64.tar.gz walltone-native
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: walltone-native-linux-x86_64.tar.gz

@@ -7,14 +7,11 @@
   makeWrapper,
   electron-bin,
   electron,
-  swaybg,
-  mpvpaper,
   linux-wallpaperengine,
-  cage,
-  grim,
   ffmpeg,
   steamcmd,
   vips,
+  walltone-native,
   lib,
 }:
 
@@ -39,7 +36,20 @@ buildNpmPackage rec {
   pname = "walltone";
   version = "unstable-2025-08-08";
 
-  src = ../../.;
+  # Without the Rust side, which is a package of its own.
+  src = lib.fileset.toSource {
+    root = ../../.;
+    fileset = lib.fileset.difference ../../. (
+      lib.fileset.unions [
+        ../../Cargo.toml
+        ../../Cargo.lock
+        ../../packaging
+        ../../walltone-app
+        ../../walltone-protocol
+        ../../walltone-runtime
+      ]
+    );
+  };
 
   npmDepsHash = "sha256-dryMm7BhFtFVsYZ9bI5uiwyrxvXfNcLDwx59zjRE24s=";
 
@@ -76,14 +86,11 @@ buildNpmPackage rec {
   postInstall = ''
     makeWrapper ${lib.getExe electron} $out/bin/${pname} \
       --set-default NODE_ENV production \
+      --set-default WALLTONE_RUNTIME_BIN ${lib.getExe' walltone-native "walltone-runtime"} \
       --add-flags $out/lib/node_modules/${pname}/.vite/build/main.js \
       --prefix PATH : ${
         lib.makeBinPath [
-          swaybg
-          mpvpaper
           linux-wallpaperengine
-          cage
-          grim
           ffmpeg
           steamcmd
         ]

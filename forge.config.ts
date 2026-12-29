@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { ForgeConfig } from "@electron-forge/shared-types";
 import { MakerDeb } from "@electron-forge/maker-deb";
 import { MakerRpm } from "@electron-forge/maker-rpm";
@@ -6,12 +8,20 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 
+// The wallpaper daemon, which goes with the app if it has been built. Packages
+// for distributions install it by themselves.
+const runtime = path.resolve(
+  "target/release",
+  process.platform === "win32" ? "walltone-runtime.exe" : "walltone-runtime"
+);
+
 const config: ForgeConfig = {
   packagerConfig: {
     executableName: "walltone",
-    ignore: [],
+    ignore: [/^\/(target|walltone-(app|protocol|runtime))($|\/)/],
+    extraResource: fs.existsSync(runtime) ? [runtime] : [],
     asar: {
-      unpack: "**/node_modules/{sharp,@img,keytar,conf}/**/*"
+      unpack: "**/node_modules/{sharp,@img,keytar,conf}/**/*",
     },
     icon: "assets/icon",
     electronZipDir: process.env.ELECTRON_FORGE_ELECTRON_ZIP_DIR,
@@ -26,16 +36,7 @@ const config: ForgeConfig = {
         homepage: "https://github.com/kasper24/walltone",
         icon: "assets/icon.png",
         categories: ["Utility"],
-        depends: [
-          "nss",
-          "libsecret-1-0",
-          "swaybg",
-          "mpvpaper",
-          "linux-wallpaperengine",
-          "cage",
-          "grim",
-          "ffmpeg",
-        ],
+        depends: ["libsecret-1-0", "ffmpeg", "libasound2 | libasound2t64"],
       },
     }),
     new MakerRpm({
@@ -49,7 +50,7 @@ const config: ForgeConfig = {
         homepage: "https://github.com/kasper24/walltone",
         icon: "assets/icon.png",
         categories: ["Utility"],
-        requires: ["nss", "libsecret", "swaybg", "mpvpaper", "cage", "grim", "ffmpeg"],
+        requires: ["nss", "libsecret", "/usr/bin/ffmpeg", "alsa-lib"],
       },
     }),
     new MakerZIP({}),

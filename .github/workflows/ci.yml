@@ -39,6 +39,70 @@ jobs:
       - name: Package
         run: npm run package
 
+  rust:
+    name: Daemon and Native App (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
+
+      - name: Install libraries (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg pkgconf
+
+      - name: Install libraries (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          FFMPEG: ffmpeg-n8.1-latest-win64-gpl-shared-8.1
+        run: |
+          curl -fsSLo ffmpeg.zip "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/$FFMPEG.zip"
+          7z x -y -o"$RUNNER_TEMP" ffmpeg.zip > /dev/null
+          echo "FFMPEG_DIR=$RUNNER_TEMP/$FFMPEG" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=C:/Program Files/LLVM/bin" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/$FFMPEG/bin" >> "$GITHUB_PATH"
+
+      - name: Format check (rustfmt)
+        run: cargo fmt --all --check
+
+      - name: Lint (Clippy)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release --workspace --locked
+
+      # Neither has been tried on many machines, so make it easy to.
+      - name: Upload the programs
+        uses: actions/upload-artifact@v4
+        with:
+          name: walltone-native-${{ matrix.os }}
+          path: |
+            target/release/walltone-app
+            target/release/walltone-app.exe
+            target/release/walltone-runtime
+            target/release/walltone-runtime.exe
+
   nix-build:
     name: Build Nix Package
     runs-on: ubuntu-latest
@@ -50,7 +114,7 @@ jobs:
         uses: cachix/install-nix-action@v31
 
       - name: Build Nix package
-        run: NIXPKGS_ALLOW_UNFREE=1 nix build --impure
+        run: NIXPKGS_ALLOW_UNFREE=1 nix build --impure .#walltone .#walltone-native
 
   arch-build:
     name: Build Arch Linux Package
