@@ -111,7 +111,7 @@ impl Wallpaper {
             preview: inside(folder, get("preview").ok_or_else(|| failed(&"has no preview"))?)
                 .ok_or_else(|| failed(&"has a bad preview"))?,
             added: added(&path),
-            tags: tags.chain(get("type")).chain(get("contentrating")).map(Into::into).collect(),
+            tags: tidy(tags.chain(get("type")).chain(get("contentrating"))),
             project: Some(Project { kind, file: get("file").unwrap_or_default().into() }),
             id,
         })
@@ -205,6 +205,17 @@ impl Wallpaper {
             ("workshopId", project.map_or_else(missing, |_| self.id.clone())),
         ]
     }
+}
+
+/// Everybody writes them a bit differently, such as `scene` and `Scene`.
+fn tidy<'a>(tags: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut tidy: Vec<String> = Vec::new();
+    for tag in tags.map(crate::ui::style::title).filter(|tag| !tag.is_empty()) {
+        if !tidy.iter().any(|known| known.eq_ignore_ascii_case(&tag)) {
+            tidy.push(tag);
+        }
+    }
+    tidy
 }
 
 /// Splits the name of a file that was downloaded from one of the sites into its title,
@@ -468,6 +479,12 @@ mod tests {
     }
 
     #[test]
+    fn tags_only_come_once() {
+        let tags = ["scene", "Anime", "Scene", "", "Sci-Fi", "anime"];
+        assert_eq!(tidy(tags.into_iter()), ["Scene", "Anime", "Sci-Fi"]);
+    }
+
+    #[test]
     fn files_are_found_once() {
         let root = folder("files");
         fs::create_dir_all(root.join("sub")).unwrap();
@@ -520,7 +537,7 @@ mod tests {
         assert_eq!(get("2").source(), Some(Source::Video { path: clip }));
         assert_eq!(get("4").source(), None);
 
-        let tagged = Filter { tags: vec!["Nature".into(), "video".into()], ..Filter::default() };
+        let tagged = Filter { tags: vec!["Nature".into(), "Video".into()], ..Filter::default() };
         assert_eq!(tagged.apply(&found.wallpapers).len(), 3);
         assert_eq!(Filter { match_all: true, ..tagged }.apply(&found.wallpapers).len(), 0);
 

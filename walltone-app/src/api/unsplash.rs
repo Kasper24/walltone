@@ -1,6 +1,8 @@
 //! <https://unsplash.com/documentation#search-photos>
 
-use super::{capitalized, list, size, text, usable, Call, Filter, Input, Item, Kind, Page, Query};
+use super::{
+    capitalized, list, size, text, usable, Call, Filter, Input, Item, Kind, Larger, Page, Query,
+};
 use serde_json::Value;
 
 const PER_PAGE: u64 = 30;
@@ -60,6 +62,7 @@ fn photo(photo: &Value) -> Item {
         name: name.unwrap_or_else(|| format!("Photo {id}")),
         kind: Kind::Image,
         thumbnail: text(&photo["urls"]["small"]),
+        larger: Larger::light(&photo["urls"]["regular"]),
         download: text(&photo["urls"]["full"]),
         page: text(&photo["links"]["html"]),
         size: size(photo, "width", "height"),

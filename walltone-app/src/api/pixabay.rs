@@ -1,6 +1,8 @@
 //! <https://pixabay.com/api/docs/>
 
-use super::{capitalized, list, size, text, usable, Call, Filter, Input, Item, Kind, Page, Query};
+use super::{
+    capitalized, list, size, text, usable, Call, Filter, Input, Item, Kind, Larger, Page, Query,
+};
 use serde_json::Value;
 
 const PER_PAGE: u64 = 30;
@@ -42,10 +44,16 @@ const EDITORS_CHOICE: Filter =
     Filter { key: "editors_choice", title: "Editor's choice", input: Input::Switch };
 const SAFE_SEARCH: Filter =
     Filter { key: "safesearch", title: "Safe search", input: Input::Switch };
-const MIN_WIDTH: Filter =
-    Filter { key: "min_width", title: "Minimum width", input: Input::Number(10_000, 100) };
-const MIN_HEIGHT: Filter =
-    Filter { key: "min_height", title: "Minimum height", input: Input::Number(10_000, 100) };
+const MIN_WIDTH: Filter = Filter {
+    key: "min_width",
+    title: "Minimum width",
+    input: Input::Pixels(&["1920", "2560", "3840"]),
+};
+const MIN_HEIGHT: Filter = Filter {
+    key: "min_height",
+    title: "Minimum height",
+    input: Input::Pixels(&["1080", "1440", "2160"]),
+};
 
 pub const IMAGE_FILTERS: &[Filter] = &[
     ORDER,
@@ -129,6 +137,7 @@ fn item(hit: &Value, kind: Kind) -> Item {
         name: if name.is_empty() { format!("Pixabay {id}") } else { name },
         kind,
         thumbnail: String::new(),
+        larger: None,
         download: String::new(),
         page: text(&hit["pageURL"]),
         size: None,
@@ -142,6 +151,7 @@ fn item(hit: &Value, kind: Kind) -> Item {
 fn image(hit: &Value) -> Option<Item> {
     Some(Item {
         thumbnail: text(&hit["webformatURL"]),
+        larger: Larger::light(&hit["largeImageURL"]),
         download: text(&hit["largeImageURL"]),
         size: size(hit, "imageWidth", "imageHeight"),
         ..item(hit, Kind::Image)

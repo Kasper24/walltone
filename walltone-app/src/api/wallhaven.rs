@@ -1,6 +1,6 @@
 //! <https://wallhaven.cc/help/api>
 
-use super::{list, text, usable, Call, Filter, Input, Item, Kind, Page, Query};
+use super::{list, text, usable, Call, Filter, Input, Item, Kind, Larger, Page, Query};
 use serde_json::Value;
 
 const CATEGORIES: &[&str] = &["general", "anime", "people"];
@@ -77,6 +77,8 @@ pub fn parse(query: &Query, body: &Value) -> Page {
             name: id.clone(),
             kind: Kind::Image,
             thumbnail: text(&wallpaper["thumbs"]["large"]),
+            // They have nothing in between.
+            larger: Larger::light(&wallpaper["path"]).map(|full| Larger { heavy: true, ..full }),
             download: text(&wallpaper["path"]),
             page: text(&wallpaper["url"]),
             size: super::size(wallpaper, "dimension_x", "dimension_y"),

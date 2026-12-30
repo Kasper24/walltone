@@ -4,7 +4,7 @@ use super::backdrop::Strength;
 use super::details::{self, ThemeState, Then};
 use super::discover::thousands;
 use super::grid::{self, Look as Paint};
-use super::pictures::{self, Origin, Picture};
+use super::pictures::{self, Origin};
 use super::slider::Slider;
 use super::style::{self, palette, row};
 use super::transitions::{self, Frame};
@@ -169,7 +169,7 @@ impl App {
                 self.shelves.get(&kind)?.shown().get(index).cloned().map(Selection::Local)
             }
             Page::Discover(provider) => {
-                let (item, _) = self.searches.get(&provider)?.items().get(index)?;
+                let item = self.searches.get(&provider)?.items().get(index)?;
                 Some(Selection::Online(item.clone()))
             }
             _ => None,
@@ -404,11 +404,11 @@ impl App {
             }
             match self.pictures.best(&origin) {
                 _ if is_square(selection) => self.paint_square(ui, rect, &origin, opacity),
-                Picture::Ready(texture, _) => {
-                    let uv = style::cover(texture.size_vec2(), rect.size());
-                    grid::paint_texture(ui, texture.id(), uv, rect, look);
+                Some(layer) => {
+                    let uv = style::cover(layer.size, rect.size());
+                    grid::paint_texture(ui, layer.texture, uv, rect, look);
                 }
-                _ => grid::paint_picture(ui, &mut self.pictures, &origin, 640, rect, look),
+                None => grid::paint_picture(ui, &mut self.pictures, &origin, rect, look),
             }
         }
         if let Some((texture, _)) = sharp {
@@ -423,24 +423,21 @@ impl App {
     fn paint_square(&mut self, ui: &Ui, rect: Rect, origin: &Origin, opacity: f32) {
         let around = Paint { radius: CORNER, zoom: 1.0, opacity };
         ui.painter().rect_filled(rect, CORNER, Color32::BLACK.gamma_multiply(opacity));
-        if let Picture::Ready(texture, _) = self.pictures.get(origin, pictures::GLOW) {
+        if let Some(texture) = self.pictures.glow(origin) {
             // The half that is made for dark backgrounds.
             let uv = Rect::from_min_max(pos2(0.0, 0.01), pos2(1.0, 0.49));
-            grid::paint_texture(ui, texture.id(), uv, rect, around);
+            grid::paint_texture(ui, texture, uv, rect, around);
         }
         // Fills everything as long as it is on its way here from a square.
         let wide = ((rect.aspect_ratio() - 1.0) / 0.5).clamp(0.0, 1.0);
         let inner = rect.shrink(rect.height() * 0.05 * wide);
         let shown = match self.pictures.moving(ui.ctx(), origin) {
             Some(texture) => Some((texture.id(), texture.size_vec2())),
-            None => match self.pictures.best(origin) {
-                Picture::Ready(texture, _) => Some((texture.id(), texture.size_vec2())),
-                _ => None,
-            },
+            None => self.pictures.best(origin).map(|layer| (layer.texture, layer.size)),
         };
         let Some((texture, size)) = shown else {
             let place = style::contain(vec2(1.0, 1.0), inner);
-            return grid::paint_picture(ui, &mut self.pictures, origin, 640, place, around);
+            return grid::paint_picture(ui, &mut self.pictures, origin, place, around);
         };
         let place = style::contain(size, inner);
         let most = egui::lerp(place.width()..=(size.x * LARGEST_SCALE).min(place.width()), wide);
@@ -711,7 +708,7 @@ impl App {
             });
             let near = style::ease(ui, response.id, response.hovered() || index == current, 0.15);
             let look = Paint { radius: 9, zoom: 1.0, opacity: opacity * (0.45 + 0.55 * near) };
-            grid::paint_picture(&strip, &mut self.pictures, &selection.origin(), 320, rect, look);
+            grid::paint_picture(&strip, &mut self.pictures, &selection.origin(), rect, look);
             if index == current {
                 let ring = Stroke::new(2.0_f32, palette.accent);
                 strip.painter().rect_stroke(rect, 9, ring, StrokeKind::Inside);
@@ -954,7 +951,7 @@ impl App {
             let pictures = &mut self.pictures;
             details::screen_map(ui, &status.outputs, &mut self.look.outputs, |ui, rect| {
                 let look = Paint::rounded(6);
-                grid::paint_picture(ui, pictures, &origin, 320, rect, look);
+                grid::paint_picture(ui, pictures, &origin, rect, look);
             });
             if status.outputs.len() > 1 {
                 ui.weak(match self.look.outputs.as_slice() {

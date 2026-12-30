@@ -58,7 +58,7 @@ impl App {
             let origin = Origin::Local(current.clone());
             let zoom = 1.0 + 0.1 * style::ease(ui, response.id, response.hovered(), 0.15);
             let look = Look { zoom, ..Look::rounded(12) };
-            grid::paint_picture(ui, &mut self.pictures, &origin, 320, rect, look);
+            grid::paint_picture(ui, &mut self.pictures, &origin, rect, look);
             style::focus_ring(ui, &response, rect, 12);
             if response.on_hover_text("Have a look").clicked() {
                 open = Some((current, rect));

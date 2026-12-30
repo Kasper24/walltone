@@ -1,7 +1,7 @@
 //! Small versions of wallpapers, made by the wallpaper service's program. It
 //! can open every format there is, and a broken file cannot take this one down.
 
-use crate::api::Http;
+use crate::api::{Http, Larger};
 use crate::library::{Kind, Wallpaper};
 use sha1::{Digest, Sha1};
 use std::fs;
@@ -12,17 +12,50 @@ use walltone_protocol::{Client, Preview, Request, Scaling, Source};
 
 /// Themes are made from this too, so changing it changes themes.
 const WIDTH: u32 = 640;
+/// For where they are shown so large that the others would be blurry.
+pub const LARGE: u32 = 1280;
 
 /// Finds or creates the thumbnail of a wallpaper.
 pub fn get(wallpaper: &Wallpaper, folder: &Path) -> Result<PathBuf, String> {
     if wallpaper.kind == Kind::Shader {
-        return shader(&wallpaper.path, folder);
+        return shader(&wallpaper.path, folder, WIDTH);
     }
-    let path = folder.join(name(&wallpaper.preview)?);
+    let path = folder.join(format!("{}.jpeg", name(&wallpaper.preview)?));
     if !path.is_file() {
         create(&wallpaper.preview, &path, WIDTH)?;
     }
     Ok(path)
+}
+
+/// Finds or creates one that is [`LARGE`], if there is anything to make it from.
+pub fn larger(wallpaper: &Wallpaper, folder: &Path) -> Result<PathBuf, String> {
+    if wallpaper.kind == Kind::Shader {
+        return shader(&wallpaper.path, folder, LARGE);
+    }
+    let from = match video_of(wallpaper) {
+        // Many of them only have a tiny square as their preview.
+        Some(video) if width_of(&wallpaper.preview).is_none_or(|width| width < WIDTH) => video,
+        _ => wallpaper.preview.clone(),
+    };
+    let path = folder.join(format!("{}-{LARGE}.jpeg", name(&from)?));
+    if !path.is_file() {
+        create(&from, &path, LARGE)?;
+    }
+    Ok(path)
+}
+
+/// The file of a wallpaper from the workshop that is a video.
+pub fn video_of(wallpaper: &Wallpaper) -> Option<PathBuf> {
+    match wallpaper.source() {
+        Some(Source::Video { path }) if wallpaper.kind == Kind::Project => Some(path.into()),
+        _ => None,
+    }
+}
+
+fn width_of(picture: &Path) -> Option<u32> {
+    // The names of previews do not always tell what they are.
+    let reader = image::ImageReader::open(picture).ok()?.with_guessed_format().ok()?;
+    reader.into_dimensions().ok().map(|(width, _)| width)
 }
 
 /// How much of what was seen online is kept, and how much is left after tidying up.
@@ -30,15 +63,10 @@ const KEPT: (u64, u64) = (400 << 20, 250 << 20);
 
 /// A preview from the internet. The same address always has the same picture.
 pub fn online(url: &str, folder: &Path, http: &Http, limit: u64) -> Result<Vec<u8>, String> {
-    let hash = Sha1::digest(url.as_bytes());
-    let name: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = hex(&Sha1::digest(url.as_bytes()));
     let folder = folder.join("online");
     let path = folder.join(&name);
-    if let Ok(bytes) = fs::read(&path) {
-        // What is used gets to stay.
-        if let Ok(file) = fs::File::options().append(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
-        }
+    if let Some(bytes) = known(&path) {
         return Ok(bytes);
     }
     let bytes = http.bytes(url, limit)?;
@@ -50,6 +78,46 @@ pub fn online(url: &str, folder: &Path, http: &Http, limit: u64) -> Result<Vec<u
             .and_then(|()| fs::rename(&partial, &path));
     }
     Ok(bytes)
+}
+
+/// A larger preview from the internet. Of whole wallpapers, only a smaller version
+/// is kept.
+pub fn online_larger(larger: &Larger, folder: &Path, http: &Http) -> Result<Vec<u8>, String> {
+    const PREVIEW: u64 = 16 << 20;
+    const WALLPAPER: u64 = 64 << 20;
+    if !larger.heavy {
+        return online(&larger.url, folder, http, PREVIEW);
+    }
+    let name = hex(&Sha1::digest(larger.url.as_bytes()));
+    let folder = folder.join("online");
+    let path = folder.join(format!("{name}-{LARGE}.jpeg"));
+    if let Some(bytes) = known(&path) {
+        return Ok(bytes);
+    }
+    let bytes = http.bytes(&larger.url, WALLPAPER)?;
+    let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
+    let extension = format.extensions_str().first().copied().unwrap_or("jpg");
+    let whole = folder.join(format!("{name}.{}.{extension}", std::process::id()));
+    let made = fs::create_dir_all(&folder)
+        .and_then(|()| fs::write(&whole, bytes))
+        .map_err(|e| e.to_string())
+        .and_then(|()| create(&whole, &path, LARGE));
+    let _ = fs::remove_file(&whole);
+    made?;
+    fs::read(&path).map_err(|e| e.to_string())
+}
+
+/// Something that was kept, which gets to stay because it is used.
+fn known(path: &Path) -> Option<Vec<u8>> {
+    let bytes = fs::read(path).ok()?;
+    if let Ok(file) = fs::File::options().append(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+    Some(bytes)
+}
+
+fn hex(hash: &[u8]) -> String {
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Throws away the previews that nobody has looked at for the longest time.
@@ -89,8 +157,7 @@ fn name(path: &Path) -> Result<String, String> {
     let mut hash = Sha1::new();
     hash.update(path.as_os_str().as_encoded_bytes());
     hash.update(format!("|{modified}|{}", metadata.len()));
-    let hash: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("{hash}.jpeg"))
+    Ok(hex(&hash.finalize()))
 }
 
 /// Makes a JPEG that is at most `width` pixels wide.
@@ -111,10 +178,14 @@ pub fn create(from: &Path, to: &Path, width: u32) -> Result<(), String> {
 }
 
 /// Only the daemon has a graphics card at hand.
-fn shader(source: &Path, folder: &Path) -> Result<PathBuf, String> {
+fn shader(source: &Path, folder: &Path, width: u32) -> Result<PathBuf, String> {
     let source = source.to_string_lossy();
     let version = env!("CARGO_PKG_VERSION");
-    let path = folder.join(format!("{}-{version}.png", source.replace([':', '/', '\\'], "-")));
+    let name = source.replace([':', '/', '\\'], "-");
+    let path = folder.join(match width {
+        WIDTH => format!("{name}-{version}.png"),
+        _ => format!("{name}-{version}-{width}.png"),
+    });
     if !path.is_file() {
         fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let mut client = Client::connect_or_start().map_err(|e| e.to_string())?;
@@ -124,8 +195,8 @@ fn shader(source: &Path, folder: &Path) -> Result<PathBuf, String> {
                 scaling: Scaling::Fill,
                 effects: Vec::new(),
                 background: None,
-                width: WIDTH,
-                height: WIDTH * 9 / 16,
+                width,
+                height: width * 9 / 16,
                 path: path.to_string_lossy().into_owned(),
             }))
             .map_err(|e| e.to_string())?;
@@ -173,7 +244,7 @@ mod tests {
         fs::write(&path, "a").unwrap();
         let first = name(&path).unwrap();
         assert_eq!(first, name(&path).unwrap());
-        assert_eq!(first.len(), 45);
+        assert_eq!(first.len(), 40);
         fs::write(&path, "ab").unwrap();
         assert_ne!(first, name(&path).unwrap());
         fs::remove_file(&path).unwrap();

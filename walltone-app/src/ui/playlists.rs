@@ -370,7 +370,7 @@ impl App {
                 let opacity = if is_held { 0.3 } else { 1.0 };
                 let look = Look { zoom, opacity, ..Look::rounded(9) };
                 let origin = Origin::Local(wallpaper.clone());
-                grid::paint_picture(ui, &mut self.pictures, &origin, 320, rect, look);
+                grid::paint_picture(ui, &mut self.pictures, &origin, rect, look);
                 style::focus_ring(ui, &response, rect, 9);
                 if is_held {
                     held = response.interact_pointer_pos().map(|at| (index, at, origin));
@@ -465,7 +465,7 @@ impl App {
             let mut above = ui.new_child(egui::UiBuilder::new().layer_id(layer));
             above.set_clip_rect(ui.ctx().content_rect());
             let (rect, look) = (Rect::from_center_size(at, size), Look::rounded(9));
-            grid::paint_picture(&above, &mut self.pictures, &origin, 320, rect, look);
+            grid::paint_picture(&above, &mut self.pictures, &origin, rect, look);
         });
         change
     }
@@ -497,7 +497,7 @@ impl App {
                 screen_map(ui, &status.outputs, &mut self.look.outputs, |ui, rect| {
                     if let Some(origin) = &current {
                         let look = Look::rounded(6);
-                        grid::paint_picture(ui, &mut self.pictures, origin, 480, rect, look);
+                        grid::paint_picture(ui, &mut self.pictures, origin, rect, look);
                     }
                 });
             }
@@ -800,7 +800,7 @@ impl App {
             };
             ui.painter().add(shadow.as_shape(rect, 14));
             let origin = Origin::Local(Arc::clone(wallpaper));
-            grid::paint_picture(ui, &mut self.pictures, &origin, 480, rect, Look::rounded(14));
+            grid::paint_picture(ui, &mut self.pictures, &origin, rect, Look::rounded(14));
             let shade = Color32::BLACK.gamma_multiply(0.2 * distance);
             ui.painter().rect_filled(rect, 14, shade);
         }

@@ -45,6 +45,8 @@ pub struct Item {
     pub name: String,
     pub kind: Kind,
     pub thumbnail: String,
+    /// For where the thumbnail is too small.
+    pub larger: Option<Larger>,
     /// Where the full version is. The page itself for the workshop.
     pub download: String,
     pub page: String,
@@ -53,6 +55,23 @@ pub struct Item {
     pub tags: Vec<String>,
     /// Only the workshop tells more.
     pub facts: Option<Facts>,
+}
+
+/// Another preview of the same wallpaper.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Larger {
+    pub url: String,
+    /// Whether it is the wallpaper itself, which can be many megabytes.
+    pub heavy: bool,
+}
+
+impl Larger {
+    fn light(url: &Value) -> Option<Self> {
+        Some(Self {
+            url: url.as_str().filter(|url| url.starts_with("https://"))?.into(),
+            heavy: false,
+        })
+    }
 }
 
 /// Why there is no wallpaper at the end of a download.
@@ -110,8 +129,8 @@ pub enum Input {
     One(&'static [&'static str]),
     Many(&'static [&'static str]),
     Switch,
-    /// A number up to this one, in these steps.
-    Number(u32, u32),
+    /// At least this many pixels.
+    Pixels(&'static [&'static str]),
     /// Always has a value, the first being the default. Pairs of the value and
     /// how it is shown.
     Order(&'static [(&'static str, &'static str)]),
@@ -665,6 +684,7 @@ mod tests {
             name: "Forest".into(),
             kind: Kind::Image,
             thumbnail: String::new(),
+            larger: None,
             download: url,
             page: String::new(),
             size: None,
