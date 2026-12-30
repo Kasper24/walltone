@@ -1,109 +1,47 @@
-name: Build & Release
+name: Release
 
+# git tag v1.2.3 && git push origin v1.2.3
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
 
 jobs:
-  build-deb:
-    name: Build .deb package
+  version:
+    name: Check the version
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install dependencies
-        run: npm ci
-      - name: Build the wallpaper daemon
+      - uses: actions/checkout@v7
+      - name: Compare the tag with Cargo.toml
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
-          cargo build --release --locked -p walltone-runtime
-      - name: Build .deb package
-        run: npm run make -- --targets=deb
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/make/deb/*/*.deb
+          version=$(bash packaging/version.sh)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
 
-  build-rpm:
-    name: Build .rpm package
-    runs-on: ubuntu-latest
-    container:
-      image: fedora:latest
-    steps:
-      - name: Install build dependencies in container
-        run: dnf install -y nodejs npm git cargo clang alsa-lib-devel ffmpeg-free-devel wayland-devel && dnf groupinstall -y "C Development Tools and Libraries"
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Install dependencies
-        run: npm ci
-      - name: Build the wallpaper daemon
-        run: cargo build --release --locked -p walltone-runtime
-      # Since version 4.20 rpm builds in a directory of its own, where
-      # electron-installer-redhat 3 does not put the files.
-      - name: Let rpm find the files
-        run: |
-          cat > ~/.rpmmacros <<'EOF'
-          %__spec_install_pre %{___build_pre}\
-          cd "%{_topdir}/BUILD"\
-          %{nil}
-          EOF
-      - name: Build .rpm package
-        run: npm run make -- --targets=rpm
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/make/rpm/*/*.rpm
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
 
-  build-zip:
-    name: Build .zip package
+  release:
+    name: Publish
+    needs: packages
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 20
-      - name: Install dependencies
-        run: npm ci
-      - name: Build the wallpaper daemon
+          path: files
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
-          cargo build --release --locked -p walltone-runtime
-      - name: Build .zip package
-        run: npm run make -- --targets=zip
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/make/zip/linux/*.zip
-
-  build-native:
-    name: Build the native app
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Build the app and the wallpaper daemon
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang pkg-config libasound2-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libwayland-dev
-          cargo build --release --locked
-      - name: Pack
-        run: |
-          mkdir walltone-native
-          cp target/release/walltone-app target/release/walltone-runtime \
-            walltone-app/walltone-app.desktop assets/icon.png LICENSE walltone-native/
-          tar czf walltone-native-linux-x86_64.tar.gz walltone-native
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: walltone-native-linux-x86_64.tar.gz
+          cd files
+          sha256sum ./* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Walltone ${GITHUB_REF_NAME#v}" \
+            --generate-notes ./*

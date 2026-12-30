@@ -1,0 +1,60 @@
+name: Packages
+
+# Used by the other workflows. The files end up in an artifact per system.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system that the packages run on is the one they are built on.
+          - { name: Linux, os: ubuntu-24.04, folder: linux }
+          - { name: Windows, os: windows-latest, folder: windows }
+          - { name: macOS (Apple), os: macos-15, folder: macos }
+          - { name: macOS (Intel), os: macos-15-intel, folder: macos }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
+      - name: Install nfpm
+        if: runner.os == 'Linux'
+        env:
+          VERSION: 2.49.2
+        run: |
+          curl -fsSL --retry 3 "https://github.com/goreleaser/nfpm/releases/download/v$VERSION/nfpm_${VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar xz -C /usr/local/bin nfpm
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          choco install nsis --no-progress --yes
+          echo "C:/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
+          # Otherwise it only starts where Visual C++ has been installed.
+          echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        run: bash packaging/${{ matrix.folder }}/build.sh
+
+      - name: Check that the packages start
+        if: runner.os == 'Linux'
+        run: |
+          for image in debian:13 fedora:latest; do
+            docker run --rm -v "$PWD:/walltone:ro" "$image" bash /walltone/packaging/linux/test.sh
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: walltone-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0

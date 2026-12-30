@@ -1,19 +1,18 @@
+<img src="./assets/icon.svg" alt="" width="96" align="right">
+
 # Walltone
 
 **Walltone** is a modern wallpaper and theme manager for Linux, supporting images, videos, and dynamic Wallpaper Engine content.
 It automatically generates beautiful color themes from your wallpapers, and lets you browse, download, and apply wallpapers from popular online sources.
 
-![Walltone Screenshot](./assets//screenshot.png)
+![Walltone Screenshot](./assets/screenshot.png)
 
-Walltone comes as three programs. `walltone-app` and `walltone-runtime` are also meant for Windows and macOS, but have [hardly been tried there](./walltone-runtime/README.md#platforms) yet.
+Walltone comes as two programs, both written in Rust. They are also meant for Windows and macOS, but have [hardly been tried there](./walltone-runtime/README.md#platforms) yet.
 
 | | |
 | --- | --- |
-| `walltone` | The original app, made with Electron and React |
-| `walltone-app` | A native version of it, made with Rust, which uses less memory |
-| [`walltone-runtime`](./walltone-runtime) | The wallpaper itself, which both of them control and which keeps running without them. It has a command line of its own |
-
-Both apps use the same settings, so you can switch between them.
+| `walltone-app` | The window, to find wallpapers and set them |
+| [`walltone-runtime`](./walltone-runtime) | The wallpaper itself, which keeps running when the window is closed. It has a command line of its own |
 
 ---
 
@@ -22,16 +21,16 @@ Both apps use the same settings, so you can switch between them.
 - **Multi-Format Wallpapers:**
   - Static images (JPG, PNG, WebP, etc.)
   - Video wallpapers (MP4, MKV, WebM), with sound if you want it
-  - Shaders, built in or your own (`walltone-app` and `walltone-runtime`)
-  - Animated wallpapers from Wallpaper Engine (Steam Workshop)
+  - Shaders, built in or your own
+  - Scenes, web pages and videos from Wallpaper Engine
 
-- **Transitions and effects** (`walltone-app` and `walltone-runtime`):
+- **Transitions and effects:**
   - Fade, wipe, slide, circle, wave, burn, ripple, glitch and more between wallpapers
   - Blur, dim, tint, vignette, grain and colour adjustments
   - Slideshows of folders
 
 - **Online Sources:**
-  - Browse and download from [Pexels](https://pexels.com), [Unsplash](https://unsplash.com), [Wallhaven](https://wallhaven.cc), and Wallpaper Engine
+  - Browse and download from [Pexels](https://pexels.com), [Unsplash](https://unsplash.com), [Pixabay](https://pixabay.com), [Wallhaven](https://wallhaven.cc), and [Wallpaper Engine](https://www.wallpaperengine.io)'s part of the Steam Workshop
 
 - **Theme Generation:**
   - Auto-generates Base16 and Material You color schemes (light & dark) from any wallpaper
@@ -40,22 +39,21 @@ Both apps use the same settings, so you can switch between them.
 
 - **Template Engine:**
   - Use templates with placeholders like `${theme.base16.dark.base00}`
-  - Supports full JS evaluation (e.g. `${chroma.color(theme.material.dark.primary).darken(0.3)}`)
-  - `walltone-app` has no JS engine, and supports [what templates commonly use](#templates-in-walltone-app)
+  - Change colors on the way (e.g. `${chroma.color(theme.material.dark.primary).darken(0.3)}`), see [what templates can do](#templates)
 
-- **A Look That Follows Your Wallpaper** (`walltone-app`):
+- **A Look That Follows Your Wallpaper:**
   - The window takes its colors from what is on your screen, or from what you are looking at
   - See the exact effects, colors and transitions on a wallpaper before you set it
 
-- **Steam Workshop** (`walltone-app`):
-  - Search it without an API key or an account
+- **Wallpaper Engine:**
+  - Search the Steam Workshop without an API key or an account
   - Previews move when you point at them, and everything you already have is marked
   - What you subscribe to in Steam shows up in the library by itself
-  - Downloads show how far they are, can be stopped, and only ask for your account once
+  - Download wallpapers without any other program: log in once by scanning a code with the Steam app on your phone
 
 - **Multi-Monitor Support:**
   - Configure wallpapers per display
-  - Visual monitor layout and scaling options
+  - Scaling options, and one picture across all of them
 
 - **Dynamic Controls:**
   - Video: mute, scaling, etc.
@@ -63,26 +61,36 @@ Both apps use the same settings, so you can switch between them.
 
 - **Advanced Organization:**
   - Tag-based filtering, search, and sorting
-  - Boolean filters for complex queries
 
-- **Screenshot Utility:**
-  - Automatically takes a screenshot of video or animated wallpapers
-  - Use static images for login managers, GRUB, etc.
+- **A Picture of Every Wallpaper:**
+  - Saves what you set as a PNG wherever you want, also for videos, shaders and Wallpaper Engine
+  - Use it for login managers, lock screens, GRUB, etc.
 
 ---
 
 ## 🛠️ Installation
 
-### Prerequisites
+### Downloads
 
-**System Requirements:**
+The [releases](https://github.com/Kasper24/walltone/releases) have everything in them, FFmpeg included:
 
-- Linux distribution
-- Node.js 18+ and npm/yarn - for building `walltone`
-- Rust 1.89+, `clang` and the development files of FFmpeg and ALSA - for building `walltone-app` and `walltone-runtime`
-- [`linux-wallpaperengine`](https://github.com/catsout/wallpaper-engine-kde-plugin) - for Wallpaper Engine
-- [`ffmpeg`](https://github.com/FFmpeg/FFmpeg) - video wallpapers, and thumbnails for video files
-- [`steamcmd`](https://developer.valvesoftware.com/wiki/SteamCMD) - for download wallpaper engine wallpapers
+| | |
+| --- | --- |
+| Debian 13, Ubuntu 24.04 and newer | `.deb`, with `sudo apt install ./walltone-*.deb` |
+| Fedora, openSUSE Tumbleweed | `.rpm`, with `sudo dnf install ./walltone-*.rpm` or `sudo zypper install --allow-unsigned-rpm ./walltone-*.rpm` |
+| Other Linux distributions | `.tar.gz`, unpack it anywhere and start `walltone-app` |
+| Windows 10 and 11 | `-setup.exe`, or the `.zip` to do without installing |
+| macOS 15 and newer | `.dmg`, `arm64` for Apple's processors and `x86_64` for Intel's |
+
+Windows and macOS warn about programs from people who do not pay for a certificate. On Windows, choose
+`More info` → `Run anyway`. On macOS, open it once, and then allow it in `System Settings` → `Privacy & Security`.
+
+On Linux it needs X11, or a Wayland compositor with `wlr-layer-shell` (niri, Hyprland, Sway, KDE Plasma and others).
+Scenes and web pages from Wallpaper Engine also need
+[`linux-wallpaperengine`](https://github.com/Almamu/linux-wallpaperengine) in the `PATH`, which only the Nix and Arch
+packages bring along. Its videos work without that, on every system.
+
+---
 
 ### Arch Linux (AUR)
 
@@ -105,14 +113,11 @@ makepkg -si
 Walltone provides a Nix flake for easy installation.
 
 ```sh
-# Install system-wide (NixOS)
+# Install for your user
 nix profile install github:Kasper24/walltone
 
 # Or run directly
 nix run github:Kasper24/walltone
-
-# The native app
-nix run github:Kasper24/walltone#walltone-native
 ```
 
 #### Using the flake in your own configuration
@@ -127,9 +132,8 @@ Then use in your configuration:
 
 ```nix
 environment.systemPackages = [
+  # `walltone-app`, and `walltone-runtime` for the command line
   inputs.walltone.packages.${pkgs.system}.default
-  # The native app, and `walltone-runtime` for the command line
-  inputs.walltone.packages.${pkgs.system}.walltone-native
 ];
 ```
 
@@ -138,16 +142,18 @@ from the system, and programs built with an older glibc cannot load them.
 
 ---
 
-## 🐧 Other Distributions
+### From Source
 
-Walltone can be built from source on any Linux system:
+This needs Rust 1.89 or newer, `clang`, `pkg-config`, and the development files of FFmpeg, ALSA and Wayland.
 
 ```sh
+# Debian and Ubuntu
+sudo apt install clang pkg-config libasound2-dev libavcodec-dev libavformat-dev libavutil-dev \
+  libswresample-dev libswscale-dev libwayland-dev
+
 git clone https://github.com/Kasper24/walltone.git
 cd walltone
 cargo build --release   # walltone-app and walltone-runtime, in target/release
-npm install
-npm run make            # walltone, which takes walltone-runtime from target/release
 ```
 
 ---
@@ -158,13 +164,12 @@ npm run make            # walltone, which takes walltone-runtime from target/rel
 
 To get the most out of Walltone, a one-time setup is recommended:
 
-- **Add Local Folders**: Go to `Settings` → `Library` to add directories where your wallpapers are stored.
-- **Configure Online Sources**: In `Settings`, add your API keys for Pexels, Unsplash, and Wallhaven to unlock their vast libraries.
+- **Add Local Folders**: Go to `Settings` → `Folders` to add directories where your wallpapers are stored.
+- **Configure Online Sources**: In `Settings` → `Accounts`, add your API keys for Pexels, Pixabay, and Unsplash to unlock their vast libraries. Wallhaven and Wallpaper Engine need none.
 - **Enable Wallpaper Engine** (Optional):
-    1. First, install Wallpaper Engine on Steam.
-    2. Get a [Steam Web API Key](https://steamcommunity.com/dev/apikey). `walltone-app` does not need one, so you can skip this and the next step there.
-    3. In `Settings` → `Wallpaper Engine`, enter your API key.
-    4. Set the paths for your Steam workshop folder (`~/.steam/steam/steamapps/workshop/content/431960`) and Wallpaper Engine assets folder (`~/.steam/steam/steamapps/common/wallpaper_engine/assets`).
+    1. First, buy and install Wallpaper Engine on Steam. In its properties there, turn on Proton under `Compatibility`, or Steam will not install it on Linux.
+    2. In `Settings` → `Folders`, set the Wallpaper Engine assets folder (`~/.steam/steam/steamapps/common/wallpaper_engine/assets`). Wallpapers from the workshop are found by themselves.
+    3. To download more in `Discover`, log in once by scanning a code with the Steam app on your phone.
 
 ### 2. Core Workflow: Find, Apply, and Theme
 
@@ -175,24 +180,24 @@ Your daily workflow is a simple three-step process:
     - **Search and filter** to quickly find what you're looking for.
 
 2. **Preview and Configure**:
-    - **Click** any wallpaper to open the detailed preview dialog.
+    - **Click** any wallpaper to open it.
     - **Assign** the wallpaper to specific monitors and adjust scaling options.
     - **Tweak** dynamic controls like volume or FPS for video and Wallpaper Engine content.
 
 3. **Apply and Generate a Theme**:
     - **Apply** the wallpaper to your selected displays.
-    - **Switch** to the `Base16` or `Material You` tabs in the preview dialog to see the auto-generated color scheme.
+    - **Switch** to `Colors` to see the auto-generated color scheme.
     - **Customize** colors with the built-in color picker and export the theme for your other applications.
 
 ### 3. After Logging In
 
 The wallpaper has to be started again when you log in. Either turn on `Settings` →
-`Bring the wallpaper back when I log in` in `walltone-app`, or have your compositor run one of these:
+`Bring the wallpaper back when I log in`, or have your compositor run one of these:
 
 - `walltone-app restore` brings back whatever was showing, including Wallpaper Engine
 - `walltone-runtime daemon` does the same without Wallpaper Engine
 
-### Templates in `walltone-app`
+### Templates
 
 | | |
 | --- | --- |
@@ -213,53 +218,19 @@ The wallpaper has to be started again when you log in. Either turn on `Settings`
 ### Project Structure
 
 ```text
-├── src/
-│   ├── electron/                # Main process & backend logic
-│   │   ├── main/                # Electron entry point & main logic
-│   │   │   └── trpc/            # tRPC API routes and procedures
-│   │   └── preload/             # Scripts that run before the web page is loaded
-│   └── renderer/                # React frontend (UI)
-│       ├── assets/              # Static assets (icons, fonts)
-│       ├── components/          # Reusable UI components
-│       ├── hooks/               # Custom React hooks
-│       ├── lib/                 # Frontend utility functions
-│       ├── styles/              # Global styles and Tailwind CSS config
-│       └── tabs/                # Components for each main application tab
-├── walltone-app/                # Native app, made with egui
-├── walltone-protocol/           # Messages between the apps and the daemon
+├── walltone-app/                # The window, made with egui
+├── walltone-protocol/           # Messages between the app and the daemon
 ├── walltone-runtime/            # The wallpaper daemon and its command line
-├── packaging/                   # Nix and Arch Linux packages
-├── forge.config.ts              # Electron Forge build & packaging config
-├── vite.*.config.ts             # Vite configurations for different parts of the app
-├── package.json                 # Project dependencies and scripts
+├── packaging/                   # Packages for Linux, Windows and macOS
 └── README.md                    # This file
 ```
 
 ### Development Commands
 
-```bash
-# Start development server
-npm run start
-
-# Build for production
-npm run package
-
-# Formatting checks
-npm run format:check
-
-# Linting checks
-npm run lint:check
-
-# Typing checks
-npm run ts:check
-```
-
-### The Rust Side
-
 `nix develop` has everything needed, including the libraries that are opened at run time.
 
 ```bash
-# The native app, and the daemon next to it, which it starts by itself
+# The app, and the daemon next to it, which it starts by itself
 cargo build && cargo run -p walltone-app
 
 # Checks
@@ -268,19 +239,21 @@ cargo clippy --workspace --all-targets
 cargo test --workspace
 ```
 
-`npm run start` uses `walltone-runtime` from `target/release` or `target/debug` if it is there, and the installed one otherwise.
+### Releasing
+
+Change the version in `Cargo.toml`, commit, and push a tag with the same version:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+GitHub then builds all packages and publishes them. Every pull request builds them as well, as artifacts of its CI run.
 
 ### 🛠️ Built With
 
-- **[Electron](https://electronjs.org)** - Desktop application framework
-- **[React](https://reactjs.org)** - User interface library
-- **[TailwindCSS](https://tailwindcss.com)** - Utility-first CSS framework
-- **[Shadcn/ui](https://ui.shadcn.com)** - Beautiful component library
-- **[TypeScript](https://typescriptlang.org)** - Type safety
-- **[tRPC](https://trpc.io)** - End-to-end typesafe APIs
-- **[egui](https://github.com/emilk/egui)** - User interface of the native app
+- **[egui](https://github.com/emilk/egui)** - User interface
 - **[wgpu](https://wgpu.rs)** - Draws the wallpapers
-- **[Lucide](https://lucide.dev)** and **[Geist](https://vercel.com/font)** - Icons and fallback font of the native app
+- **[Lucide](https://lucide.dev)** and **[Geist](https://vercel.com/font)** - Icons and fallback font
 
 ---
 
@@ -293,8 +266,8 @@ Open an issue or pull request, or join the discussion.
 
 ## 📬 Support
 
-- 🐛 **Bug Reports**: [GitHub Issues](https://github.com/your-username/walltone/issues)
-- 💬 **Discussions**: [GitHub Discussions](https://github.com/your-username/walltone/discussions)
+- 🐛 **Bug Reports**: [GitHub Issues](https://github.com/Kasper24/walltone/issues)
+- 💬 **Discussions**: [GitHub Discussions](https://github.com/Kasper24/walltone/discussions)
 
 ---
 

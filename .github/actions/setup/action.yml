@@ -1,0 +1,50 @@
+name: Set up
+description: Everything that is needed to build Walltone on Linux, Windows and macOS
+
+runs:
+  using: composite
+  steps:
+    - name: Rust
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --component clippy,rustfmt --no-self-update
+        rustup default stable
+
+    - name: Cache the build
+      uses: Swatinem/rust-cache@v2
+
+    - name: Libraries (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          clang pkg-config libasound2-dev libwayland-dev
+
+    - name: Libraries (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install --quiet ffmpeg pkgconf dylibbundler
+
+    # The same one everywhere else. Ubuntu's own is older, and other
+    # distributions do not have it.
+    - name: FFmpeg (Linux and Windows)
+      if: runner.os != 'macOS'
+      shell: bash
+      env:
+        NAME: ffmpeg-n8.1-latest-${{ runner.os == 'Windows' && 'win64' || 'linux64' }}-lgpl-shared-8.1
+      run: |
+        cd "$RUNNER_TEMP"
+        url=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$NAME
+        if [ "$RUNNER_OS" = Windows ]; then
+          curl -fsSL --retry 3 -o ffmpeg.zip "$url.zip"
+          7z x -y ffmpeg.zip > /dev/null
+          folder=$(cygpath -m "$PWD/$NAME")
+          echo "$folder/bin" >> "$GITHUB_PATH"
+          echo "LIBCLANG_PATH=C:/Program Files/LLVM/bin" >> "$GITHUB_ENV"
+        else
+          curl -fsSL --retry 3 "$url.tar.xz" | tar xJ
+          folder=$PWD/$NAME
+          echo "LD_LIBRARY_PATH=$folder/lib" >> "$GITHUB_ENV"
+        fi
+        echo "FFMPEG_DIR=$folder" >> "$GITHUB_ENV"

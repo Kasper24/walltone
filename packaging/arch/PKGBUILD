@@ -6,10 +6,9 @@ pkgdesc="Wallpaper and theme management application"
 arch=("x86_64")
 url="https://github.com/kasper24/walltone"
 license=("GPL3")
-depends=("nss" "libsecret" "linux-wallpaperengine" "ffmpeg" "steamcmd"
-         "alsa-lib" "fontconfig" "libgl" "libx11" "libxcursor" "libxi" "libxkbcommon"
+depends=("linux-wallpaperengine" "ffmpeg" "alsa-lib" "fontconfig" "libgl" "libx11" "libxcursor" "libxi" "libxkbcommon"
          "libxkbcommon-x11" "libxrandr" "vulkan-icd-loader" "wayland")
-makedepends=("npm" "nodejs" "git" "cargo" "clang")
+makedepends=("git" "cargo" "clang")
 # The C code in the Rust crates cannot be linked when GCC compiles it for LTO.
 options=("!lto")
 source=("$pkgname::git+$url.git")
@@ -28,24 +27,13 @@ pkgver() {
 build() {
     cd "${srcdir}/${pkgname}"
     cargo build --release --frozen
-    npm ci
-    npm run package
 }
 
 package() {
-    install -d -m755 "${pkgdir}/opt/${_pkgname}"
-    install -d -m755 "${pkgdir}/usr/bin"
-    install -d -m755 "${pkgdir}/usr/share/"{applications,pixmaps,licenses/${_pkgname}}
-
-    cp -r "${srcdir}"/"${pkgname}"/out/walltone-*/. "${pkgdir}/opt/${_pkgname}/"
-    chmod -R a+rx "${pkgdir}/opt/${_pkgname}"
-    ln -s "/opt/${_pkgname}/walltone" "${pkgdir}/usr/bin/walltone"
-    install -Dm755 -t "${pkgdir}/usr/bin" "${srcdir}/${pkgname}/target/release/walltone-app"
-    # The app looks for it among its resources, everything else in PATH.
-    ln -s "/opt/${_pkgname}/resources/walltone-runtime" "${pkgdir}/usr/bin/walltone-runtime"
-    install -Dm644 -t "${pkgdir}/usr/share/applications" \
-        "${srcdir}/${pkgname}/walltone-app/walltone-app.desktop"
-    ln -s "/opt/${_pkgname}/LICENSE" "${pkgdir}/usr/share/licenses/${_pkgname}/LICENSE"
-    install -Dm644 "$srcdir/${pkgname}/walltone.desktop" "${pkgdir}/usr/share/applications/walltone.desktop"
-    install -Dm644 "$srcdir/${pkgname}/assets/icon.png" "${pkgdir}/usr/share/pixmaps/walltone.png"
+    cd "${srcdir}/${pkgname}"
+    install -Dm755 -t "${pkgdir}/usr/bin" target/release/walltone-app target/release/walltone-runtime
+    install -Dm644 -t "${pkgdir}/usr/share/applications" walltone-app/walltone-app.desktop
+    install -Dm644 assets/icon.png "${pkgdir}/usr/share/pixmaps/${_pkgname}.png"
+    install -Dm644 assets/icon.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${_pkgname}.svg"
+    install -Dm644 -t "${pkgdir}/usr/share/licenses/${_pkgname}" LICENSE
 }

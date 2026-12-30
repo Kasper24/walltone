@@ -15,25 +15,19 @@
     flake-utils.lib.eachDefaultSystem (
       system:
       let
-        pkgs = import nixpkgs {
-          inherit system;
-          config.allowUnfree = true;
-        };
-        walltone-native = pkgs.callPackage ./packaging/nix/native.nix { };
-        walltone = pkgs.callPackage ./packaging/nix/package.nix { inherit walltone-native; };
+        pkgs = nixpkgs.legacyPackages.${system};
+        walltone = pkgs.callPackage ./packaging/nix/package.nix { };
       in
       {
         packages = {
           default = walltone;
           walltone = walltone;
-          walltone-native = walltone-native;
         };
 
         devShells.default = pkgs.mkShell {
           packages =
             with pkgs;
             [
-              nodejs
               cargo
               clippy
               rustc
@@ -45,7 +39,11 @@
               ffmpeg
               wayland
             ]
-            ++ lib.optional stdenv.hostPlatform.isLinux alsa-lib;
+            ++ lib.optionals stdenv.hostPlatform.isLinux [
+              alsa-lib
+              # Shows the scenes and web pages.
+              linux-wallpaperengine
+            ];
 
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 
