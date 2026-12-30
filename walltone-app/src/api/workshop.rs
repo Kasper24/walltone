@@ -200,6 +200,7 @@ fn page(query: &Query, found: Files) -> Page {
             kind: Kind::Workshop,
             facts: Some(Facts::read(&file)),
             thumbnail: file.preview,
+            larger: None,
             download: page.clone(),
             page,
             size: None,

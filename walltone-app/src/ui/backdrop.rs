@@ -1,6 +1,6 @@
 //! The glow behind everything, which has the colours of the wallpaper.
 
-use super::pictures::{self, Origin, Picture, Pictures, GLOW};
+use super::pictures::{self, Origin, Pictures};
 use super::style;
 use egui::{
     pos2, Color32, Context, Id, Mesh, Painter, Pos2, Rect, TextureHandle, TextureId,
@@ -35,8 +35,7 @@ impl Backdrop {
         match wanted {
             Some(wanted) => {
                 let is_shown = self.shown.0.as_ref().is_some_and(|(o, _)| o.key() == wanted.key());
-                if let Picture::Ready(texture, _) = pictures.get(&wanted, GLOW) {
-                    let texture = texture.id();
+                if let Some(texture) = pictures.glow(&wanted) {
                     if !is_shown {
                         self.change(time, Layer(Some((wanted.clone(), texture))));
                         self.accents.1 = pictures.accent(&wanted).flatten();
@@ -52,9 +51,9 @@ impl Backdrop {
         // Whatever is visible must not be thrown away, and may have been.
         for layer in std::iter::once(&mut self.shown).chain(&mut self.before) {
             if let Some((origin, id)) = &mut layer.0 {
-                match pictures.get(origin, GLOW) {
-                    Picture::Ready(texture, _) => *id = texture.id(),
-                    _ => layer.0 = None,
+                match pictures.glow(origin) {
+                    Some(texture) => *id = texture,
+                    None => layer.0 = None,
                 }
             }
         }

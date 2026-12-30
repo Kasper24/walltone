@@ -1,6 +1,7 @@
 //! Wallpapers on this computer.
 
 use super::grid::{self, Card, Options};
+use super::panel::{self, Extra};
 use super::pictures::Origin;
 use super::settings::Part;
 use super::style;
@@ -13,6 +14,12 @@ use egui::Ui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Tags that are about the same thing, and how many wallpapers have them.
+struct Group {
+    title: &'static str,
+    tags: Vec<(String, usize)>,
+}
 
 #[derive(Default)]
 pub struct Shelf {
@@ -27,7 +34,9 @@ pub struct Shelf {
     places: HashMap<String, usize>,
     /// The same for those that were downloaded, by what the site calls them.
     downloads: HashMap<String, usize>,
-    tags: Vec<String>,
+    tags: Vec<Group>,
+    /// What to look for among the tags.
+    tag_text: String,
     pub scanning: bool,
     /// Whether to do it once more after that.
     pub again: bool,
@@ -36,9 +45,7 @@ pub struct Shelf {
 
 impl Shelf {
     pub fn fill(&mut self, wallpapers: Vec<Arc<Wallpaper>>) {
-        self.tags = wallpapers.iter().flat_map(|w| w.tags.iter().cloned()).collect();
-        self.tags.sort_unstable_by_key(|tag| tag.to_lowercase());
-        self.tags.dedup();
+        self.tags = groups(&wallpapers);
         self.places = wallpapers.iter().enumerate().map(|(i, w)| (w.key(), i)).collect();
         let downloads = wallpapers.iter().enumerate();
         let downloads = downloads.filter_map(|(i, w)| Some((library::download_tag(&w.id)?.1, i)));
@@ -75,6 +82,14 @@ impl Shelf {
 
     pub fn shown(&self) -> &[Arc<Wallpaper>] {
         &self.shown
+    }
+
+    /// How many are shown, for people to read.
+    fn count(&self) -> String {
+        match (self.shown.len(), self.all.len()) {
+            (shown, all) if shown == all => all.to_string(),
+            (shown, all) => format!("{shown} of {all}"),
+        }
     }
 
     /// Has to be called before looking at what is shown.
@@ -130,20 +145,22 @@ impl App {
     /// Goes next to the search box.
     pub fn library_tools(&mut self, ui: &mut Ui, kind: Kind) {
         let shelf = self.shelves.entry(kind).or_default();
-        if shelf.tags.len() > 1 {
-            let count = shelf.filter.tags.len();
-            let icon = icons::TAG;
-            let title = match count {
-                0 if style::is_narrow(ui) => icon.into(),
-                0 => format!("{icon} Tags"),
-                _ if style::is_narrow(ui) => format!("{icon} {count}"),
-                _ => format!("{icon} Tags ({count})"),
-            };
-            ui.menu_button(title, |ui| {
-                tag_menu(ui, &mut shelf.filter, &shelf.tags);
-            })
-            .response
-            .on_hover_text("Only show wallpapers with certain tags");
+        if shelf.tags.iter().map(|group| group.tags.len()).sum::<usize>() > 1 {
+            let button = panel::button(ui, icons::TAG, "Tags", shelf.filter.tags.len());
+            let found = format!("{} wallpapers", shelf.count());
+            let (filter, text) = (&mut shelf.filter, &mut shelf.tag_text);
+            let any = !filter.tags.is_empty();
+            let done = panel::show(&button, "Tags", Some(&found), any, |ui| {
+                tag_menu(ui, filter, text, &shelf.tags);
+            });
+            match done {
+                Some(true) => shelf.filter.tags.clear(),
+                Some(false) => {}
+                None => {
+                    shelf.tag_text.clear();
+                    button.on_hover_text("Only show wallpapers with certain tags");
+                }
+            }
         }
         let sorting = &mut shelf.filter.sorting;
         style::choice(ui, "sorting", sorting, &Sorting::ALL, |s| s.title().into());
@@ -159,8 +176,7 @@ impl App {
     /// Words to look for, and the tags that were chosen.
     pub fn library_search(&mut self, ui: &mut Ui, kind: Kind) {
         let shelf = self.shelves.entry(kind).or_default();
-        let (shown, all) = (shelf.shown.len(), shelf.all.len());
-        let count = if shown == all { all.to_string() } else { format!("{shown} of {all}") };
+        let count = shelf.count();
         let bar = SearchBar {
             hint: match kind {
                 Kind::Image => "Search your images",
@@ -169,7 +185,7 @@ impl App {
             },
             chips: &shelf.filter.tags,
             busy: shelf.scanning,
-            count: (all > 0).then_some(count),
+            count: (!shelf.all.is_empty()).then_some(count),
             again: "Look for new files",
             shortcuts: !self.viewer.open,
         };
@@ -384,22 +400,105 @@ impl App {
     }
 }
 
-fn tag_menu(ui: &mut Ui, filter: &mut Filter, tags: &[String]) {
-    style::switch(ui, &mut filter.match_all, "Must have all of them");
-    if !filter.tags.is_empty() && ui.button("Clear").clicked() {
-        filter.tags.clear();
+/// Sorts all tags by what they are about, with the most common ones first.
+fn groups(wallpapers: &[Arc<Wallpaper>]) -> Vec<Group> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for tag in wallpapers.iter().flat_map(|wallpaper| &wallpaper.tags) {
+        *counts.entry(tag).or_default() += 1;
     }
-    ui.separator();
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for tag in tags {
-            let mut chosen = filter.tags.contains(tag);
-            if ui.checkbox(&mut chosen, tag).changed() {
-                if chosen {
-                    filter.tags.push(tag.clone());
-                } else {
-                    filter.tags.retain(|t| t != tag);
+    let groups = [("Type", &TYPES[..]), ("Rating", &RATINGS[..])].map(|(title, known)| {
+        let known = known.iter().filter_map(|tag| counts.remove_entry(*tag));
+        Group { title, tags: known.map(|(tag, count)| (tag.into(), count)).collect() }
+    });
+    let mut rest: Vec<_> = counts.into_iter().map(|(tag, count)| (tag.into(), count)).collect();
+    rest.sort_unstable_by(|a: &(String, usize), b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let rest = Group { title: "Topics", tags: rest };
+    // If there is only one, then every wallpaper has it.
+    let is_useful = |group: &Group| match group.tags.as_slice() {
+        [] => false,
+        [(_, count)] => *count < wallpapers.len(),
+        _ => true,
+    };
+    groups.into_iter().chain([rest]).filter(is_useful).collect()
+}
+
+const TYPES: [&str; 4] = ["Scene", "Video", "Web", "Application"];
+const RATINGS: [&str; 3] = ["Everyone", "Questionable", "Mature"];
+/// With more tags than this, it helps to search for them.
+const MANY: usize = 16;
+
+fn tag_menu(ui: &mut Ui, filter: &mut Filter, text: &mut String, groups: &[Group]) {
+    let count: usize = groups.iter().map(|group| group.tags.len()).sum();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let options = [(false, "", "Has any of them"), (true, "", "Has all of them")];
+        let width = 268.0;
+        if count > MANY {
+            let edit = egui::TextEdit::singleline(text)
+                .hint_text("Find a tag")
+                .desired_width(ui.available_width() - width - 10.0 - 24.0)
+                .margin(egui::vec2(12.0, 8.0));
+            ui.add(edit);
+        }
+        style::segmented(ui, "match", &mut filter.match_all, &options, width);
+    });
+    let wanted = text.trim().to_lowercase();
+    let mut found = false;
+    for Group { title, tags } in groups {
+        let mut tags = tags.iter();
+        let fits = |(tag, _): &&(String, usize)| tag.to_lowercase().contains(&wanted);
+        let Some(first) = tags.find(fits) else { continue };
+        found = true;
+        panel::section(ui, title, |ui| {
+            for (tag, count) in std::iter::once(first).chain(tags.filter(fits)) {
+                let is_type = TYPES.contains(&tag.as_str());
+                let icon = if is_type { super::discover::type_icon(tag) } else { "" };
+                let on = filter.tags.contains(tag);
+                let extra = Extra { icon, count: Some(*count), ..Extra::default() };
+                if panel::option(ui, on, tag, extra).clicked() {
+                    if on {
+                        filter.tags.retain(|other| other != tag);
+                    } else {
+                        filter.tags.push(tag.clone());
+                    }
                 }
             }
-        }
-    });
+        });
+    }
+    if !found {
+        ui.add_space(12.0);
+        ui.weak("There is no such tag.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_are_sorted_by_what_they_are_about() {
+        let wallpaper = |tags: &[&str]| {
+            let mut wallpaper = Wallpaper::from_shader("silk");
+            wallpaper.tags = tags.iter().map(|tag| (*tag).into()).collect();
+            Arc::new(wallpaper)
+        };
+        let all = [
+            wallpaper(&["Scene", "Everyone", "Anime"]),
+            wallpaper(&["Video", "Everyone", "Nature"]),
+            wallpaper(&["Scene", "Everyone", "Nature"]),
+        ];
+        let groups = groups(&all);
+        let read: Vec<_> = groups
+            .iter()
+            .map(|group| {
+                let tags = group.tags.iter().map(|(tag, count)| format!("{tag} {count}"));
+                (group.title, tags.collect::<Vec<_>>().join(", "))
+            })
+            .collect();
+        // All of them are for everyone, so there is nothing to choose.
+        assert_eq!(
+            read,
+            [("Type", "Scene 2, Video 1".into()), ("Topics", "Nature 2, Anime 1".into())]
+        );
+    }
 }

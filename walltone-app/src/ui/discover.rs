@@ -2,6 +2,7 @@
 
 use super::details;
 use super::grid::{self, Card, Options};
+use super::panel::{self, Extra};
 use super::pictures::Origin;
 use super::settings::Part;
 use super::style;
@@ -9,7 +10,7 @@ use super::{icons, App, Page, SearchBar, Searched, Selection};
 use crate::api::{Chosen, Filter, Input, Item, Kind, Provider, Query};
 use crate::events::Event;
 use crate::library;
-use egui::Ui;
+use egui::{Color32, Ui};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,7 +32,7 @@ pub struct Search {
     query: Query,
     /// Counts searches, to recognize late answers.
     pub serial: u64,
-    items: Vec<(Arc<Item>, Arc<str>)>,
+    items: Vec<Arc<Item>>,
     total: u64,
     next: Option<u32>,
     loading: bool,
@@ -63,7 +64,16 @@ impl Search {
         &self.query.chosen
     }
 
-    pub fn items(&self) -> &[(Arc<Item>, Arc<str>)] {
+    /// How much was found, for people to read.
+    fn count(&self) -> Option<String> {
+        let found = self.started && self.error.is_none() && !(self.loading && self.total == 0);
+        found.then(|| match self.total {
+            1 => "1 result".into(),
+            total => format!("{} results", thousands(total)),
+        })
+    }
+
+    pub fn items(&self) -> &[Arc<Item>] {
         &self.items
     }
 
@@ -94,9 +104,8 @@ impl Search {
                 self.next = page.next;
                 // Results move while people upload, so they can come up twice.
                 for item in page.items {
-                    if !self.items.iter().any(|(known, _)| known.id == item.id) {
-                        let thumbnail = Arc::from(item.thumbnail.as_str());
-                        self.items.push((Arc::new(item), thumbnail));
+                    if !self.items.iter().any(|known| known.id == item.id) {
+                        self.items.push(Arc::new(item));
                     }
                 }
             }
@@ -157,23 +166,24 @@ impl App {
             .filter_map(|filter| search.chosen.get(filter.key))
             .map(Vec::len)
             .sum();
-        let icon = icons::SLIDERS_HORIZONTAL;
-        let title = match count {
-            0 if style::is_narrow(ui) => icon.into(),
-            0 => format!("{icon} Filters"),
-            _ if style::is_narrow(ui) => format!("{icon} {count}"),
-            _ => format!("{icon} Filters ({count})"),
-        };
-        let menu = ui.button(title).on_hover_text("Only find certain wallpapers");
-        let open = egui::Popup::menu(&menu)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .width(520.0)
-            .show(|ui| {
-                let before = search.chosen.clone();
-                filters(ui, provider, &mut search.chosen);
-                search.chosen != before
-            });
-        if open.as_ref().is_some_and(|menu| menu.inner) {
+        let button = panel::button(ui, icons::SLIDERS_HORIZONTAL, "Filters", count);
+        let found = search.count();
+        let before = search.chosen.clone();
+        let chosen = &mut search.chosen;
+        let open = panel::show(&button, "Filters", found.as_deref(), count > 0, |ui| {
+            filters(ui, provider, chosen);
+        });
+        match open {
+            Some(true) => {
+                let filters = provider.filters().iter();
+                for filter in filters.filter(|filter| is_in_menu(provider, filter)) {
+                    search.chosen.remove(filter.key);
+                }
+            }
+            Some(false) => {}
+            None => drop(button.on_hover_text("Only find certain wallpapers")),
+        }
+        if search.chosen != before {
             search.edited = Some(Instant::now());
         }
         if search.started && search.chosen != search.query.chosen {
@@ -211,15 +221,11 @@ impl App {
             (true, false) => " images",
             (true, true) => " videos",
         };
-        let found = search.started && search.error.is_none();
         let bar = SearchBar {
             hint: &format!("Search {}{half}", provider.title()),
             chips: &chips,
             busy: search.loading,
-            count: found.then(|| match search.total {
-                1 => "1 result".into(),
-                total => format!("{} results", thousands(total)),
-            }),
+            count: search.count(),
             again: "Search again",
             shortcuts: !self.viewer.open,
         };
@@ -354,10 +360,10 @@ impl App {
                 options,
                 items.len(),
                 |index| {
-                    let (item, thumbnail) = &items[index];
+                    let item = &items[index];
                     let owned = is_owned(item);
                     Card {
-                        origin: Origin::Remote(Arc::clone(thumbnail)),
+                        origin: Origin::Remote(Arc::clone(item)),
                         name: &item.name,
                         badge: match item.kind {
                             Kind::Video => Some((icons::FILM, "Video")),
@@ -383,7 +389,7 @@ impl App {
                 },
                 |ui, index| {
                     ui.set_min_width(190.0);
-                    let (item, _) = &items[index];
+                    let item = &items[index];
                     let owned = is_owned(item);
                     let mut entry = |ui: &mut Ui, icon: &str, text: &str, what: Menu| {
                         if ui.button(format!("{icon}   {text}")).clicked() {
@@ -404,7 +410,7 @@ impl App {
             if clicked.at_end && !search.loading && search.error.is_none() {
                 more = more.or(search.next);
             }
-            let get = |index: usize| items.get(index).map(|(item, _)| Arc::clone(item));
+            let get = |index: usize| items.get(index).cloned();
             activated = clicked.activated.and_then(get);
             chosen = clicked.selected.and_then(|(index, rect)| Some((get(index)?, rect, index)));
         }
@@ -531,13 +537,45 @@ fn is_in_menu(provider: Provider, filter: &Filter) -> bool {
 fn name(filter: &Filter, value: &str) -> String {
     match filter.input {
         Input::Switch => filter.title.into(),
-        Input::Number(..) => format!("{} {value} px", filter.title),
-        _ => style::title(value),
+        Input::Pixels(_) => format!("{} {value} px", filter.title),
+        _ => option_name(value),
     }
 }
 
+/// Sites have their own ways to write some things.
+fn option_name(value: &str) -> String {
+    let sides = value.split_once('x').map(|(a, b)| (a.parse::<u32>(), b.parse::<u32>()));
+    match (value, sides) {
+        ("sfw", _) => "SFW".into(),
+        (_, Some((Ok(width), Ok(height)))) if width < 100 => format!("{width}:{height}"),
+        (_, Some((Ok(width), Ok(height)))) => format!("{width} × {height}"),
+        _ => style::title(value).replace(" x ", " × "),
+    }
+}
+
+/// What the name of a colour looks like.
+fn color_of(name: &str) -> Option<Color32> {
+    let [r, g, b] = match name {
+        "black" => [0x10, 0x10, 0x12],
+        "white" => [0xf6, 0xf6, 0xf6],
+        "gray" | "grayscale" | "black_and_white" => [0x8c, 0x8c, 0x90],
+        "red" => [0xe5, 0x39, 0x35],
+        "orange" => [0xfb, 0x8c, 0x1a],
+        "yellow" => [0xfd, 0xd8, 0x35],
+        "green" => [0x43, 0xa0, 0x47],
+        "teal" | "turquoise" => [0x1f, 0xb5, 0xa8],
+        "blue" => [0x2f, 0x7d, 0xe8],
+        "purple" | "violet" | "lilac" => [0x8e, 0x4e, 0xd6],
+        "magenta" => [0xd8, 0x2f, 0x9b],
+        "pink" => [0xf4, 0x8f, 0xb8],
+        "brown" => [0x85, 0x5a, 0x43],
+        _ => return None,
+    };
+    Some(Color32::from_rgb(r, g, b))
+}
+
 /// Stands for a type of wallpaper in the workshop.
-fn type_icon(tag: &str) -> &'static str {
+pub fn type_icon(tag: &str) -> &'static str {
     match tag {
         "Video" => icons::FILM,
         "Web" => icons::GLOBE,
@@ -563,99 +601,54 @@ fn order(
     changed
 }
 
-/// For many short words that belong together.
-fn close_together(ui: &mut Ui) {
-    let spacing = ui.spacing_mut();
-    spacing.item_spacing = egui::vec2(2.0, 2.0);
-    spacing.button_padding.x = 8.0;
-    spacing.interact_size.y = 27.0;
-}
-
 fn filters(ui: &mut Ui, provider: Provider, chosen: &mut Chosen) {
-    let clear = ui.add_enabled(!chosen.is_empty(), egui::Button::new("Clear all")).clicked();
-    if clear {
-        chosen.clear();
-    }
-    // Everything is in sight if the window is high enough.
-    let height = (ui.ctx().content_rect().height() - 240.0).clamp(200.0, 560.0);
-    let area = egui::ScrollArea::vertical().min_scrolled_height(height).max_height(height);
-    area.show(ui, |ui| {
-        for filter in provider.filters().iter().filter(|f| is_in_menu(provider, f)) {
-            let values = chosen.entry(filter.key).or_default();
-            match filter.input {
-                Input::Order(_) => {}
-                Input::Switch => {
-                    let mut on = !values.is_empty();
-                    if style::switch(ui, &mut on, filter.title).changed() {
-                        *values = if on { vec!["true".into()] } else { Vec::new() };
+    let in_menu = || provider.filters().iter().filter(|filter| is_in_menu(provider, filter));
+    for filter in in_menu() {
+        let (options, many) = match filter.input {
+            Input::One(options) | Input::Pixels(options) => (options, false),
+            Input::Many(options) => (options, true),
+            Input::Order(_) | Input::Switch => continue,
+        };
+        let values = chosen.entry(filter.key).or_default();
+        // Genres are what most people are after, so they are all in sight.
+        let is_long = options.len() > 14 && filter.key != "genre";
+        let is_color = filter.key.starts_with("color");
+        panel::section(ui, filter.title, |ui| {
+            for (index, option) in options.iter().enumerate() {
+                let on = values.iter().any(|value| value == option);
+                if is_long && !panel::is_shown(ui, filter.key, index, on) {
+                    continue;
+                }
+                let name = match filter.input {
+                    Input::Pixels(_) => format!("{option} px"),
+                    _ => option_name(option),
+                };
+                let color = color_of(option).filter(|_| is_color);
+                if panel::option(ui, on, &name, Extra { color, ..Extra::default() }).clicked() {
+                    match (on, many) {
+                        (true, _) => values.retain(|value| value != option),
+                        (false, true) => values.push((*option).into()),
+                        (false, false) => *values = vec![(*option).into()],
                     }
-                }
-                Input::Number(most, step) => {
-                    let mut number: u32 = values.first().and_then(|n| n.parse().ok()).unwrap_or(0);
-                    ui.horizontal(|ui| {
-                        let drag = egui::DragValue::new(&mut number)
-                            .range(0..=most)
-                            .speed(step)
-                            .custom_formatter(|n, _| {
-                                if n == 0.0 {
-                                    "any".into()
-                                } else {
-                                    format!("{n} px")
-                                }
-                            });
-                        if ui.add(drag).changed() {
-                            *values =
-                                if number == 0 { Vec::new() } else { vec![number.to_string()] };
-                        }
-                        ui.label(filter.title);
-                    });
-                }
-                // Genres are what most people are after, so they are all in sight.
-                Input::One(options) if options.len() > 9 && filter.key != "genre" => {
-                    let now = values.first();
-                    let mut current =
-                        options.iter().copied().find(|option| now.is_some_and(|now| now == option));
-                    let all: Vec<_> =
-                        std::iter::once(None).chain(options.iter().copied().map(Some)).collect();
-                    let name = |option: Option<&str>| option.map_or("Any".into(), style::title);
-                    let changed = style::row(ui, filter.title, |ui| {
-                        style::choice(ui, filter.key, &mut current, &all, name)
-                    });
-                    if changed {
-                        *values = current.into_iter().map(Into::into).collect();
-                    }
-                }
-                Input::One(options) => {
-                    ui.label(style::bold(filter.title, 14.0));
-                    ui.horizontal_wrapped(|ui| {
-                        close_together(ui);
-                        for option in options {
-                            let on = values.iter().any(|value| value == option);
-                            if ui.selectable_label(on, style::title(option)).clicked() {
-                                *values = if on { Vec::new() } else { vec![(*option).into()] };
-                            }
-                        }
-                    });
-                }
-                Input::Many(options) => {
-                    ui.label(style::bold(filter.title, 14.0));
-                    ui.horizontal_wrapped(|ui| {
-                        close_together(ui);
-                        for option in options {
-                            let on = values.iter().any(|value| value == option);
-                            if ui.selectable_label(on, style::title(option)).clicked() {
-                                if on {
-                                    values.retain(|value| value != option);
-                                } else {
-                                    values.push((*option).into());
-                                }
-                            }
-                        }
-                    });
                 }
             }
+            if is_long {
+                panel::more(ui, filter.key, options.len());
+            }
+        });
+    }
+    // Below everything else, as they take a line each.
+    let mut switches = in_menu().filter(|filter| filter.input == Input::Switch).peekable();
+    if switches.peek().is_some() {
+        ui.add_space(8.0);
+    }
+    for filter in switches {
+        let mut on = chosen.contains_key(filter.key);
+        if style::switch(ui, &mut on, filter.title).changed() {
+            chosen.remove(filter.key);
+            chosen.extend(on.then(|| (filter.key, vec!["true".into()])));
         }
-    });
+    }
     chosen.retain(|_, values| !values.is_empty());
 }
 
@@ -704,6 +697,31 @@ mod tests {
         back.follow(&to, videos, images);
         assert_eq!(back.text, "sea");
         assert_eq!(back.chosen, Chosen::from([("colors", one("blue"))]));
+    }
+
+    #[test]
+    fn names_of_options() {
+        for (value, name) in [
+            ("16x9", "16:9"),
+            ("1920x1080", "1920 × 1080"),
+            ("Ultrawide 3440 x 1440", "Ultrawide 3440 × 1440"),
+            ("sfw", "SFW"),
+            ("black_and_white", "Black and white"),
+            ("Pixel art", "Pixel art"),
+        ] {
+            assert_eq!(option_name(value), name);
+        }
+    }
+
+    #[test]
+    fn every_color_can_be_seen() {
+        let all = Provider::ALL.into_iter().flat_map(Provider::filters);
+        for filter in all.filter(|filter| filter.key.starts_with("color")) {
+            let (Input::One(options) | Input::Many(options)) = filter.input else { panic!() };
+            for name in options.iter().filter(|name| **name != "transparent") {
+                assert!(color_of(name).is_some(), "{name}");
+            }
+        }
     }
 
     #[test]

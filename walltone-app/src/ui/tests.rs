@@ -305,6 +305,7 @@ fn search_results() {
         name: format!("Photo {id}"),
         kind: api::Kind::Image,
         thumbnail: "https://127.0.0.1:9/thumbnail".into(),
+        larger: None,
         download: "https://127.0.0.1:9/full".into(),
         page: "https://127.0.0.1:9/".into(),
         size: Some((3840, 2160)),
@@ -425,6 +426,7 @@ fn workshop_downloads() {
             name: name.into(),
             kind: api::Kind::Workshop,
             thumbnail: "https://127.0.0.1:1/a".into(),
+            larger: None,
             download: String::new(),
             page: String::new(),
             size: None,
@@ -696,6 +698,64 @@ fn favorites_with_the_mouse_and_the_keys() {
 
 #[cfg(unix)]
 #[test]
+fn choosing_tags() {
+    let mut window = Window::open("tags", |settings, folder| {
+        let projects = folder.join("projects");
+        // Enough of them to be searched.
+        let many: Vec<_> = (0..40).map(|index| format!("\"Tag {index}\"")).collect();
+        let many = many.join(",");
+        for (id, name, tags) in [
+            ("1", "Harbor", "\"Anime\", \"scene\""),
+            ("2", "Meadow", "\"Nature\""),
+            ("3", "Reef", &many),
+        ] {
+            let project = projects.join(id);
+            fs::create_dir_all(&project).unwrap();
+            let picture = image::RgbImage::from_pixel(40, 40, image::Rgb([90, 120, 160]));
+            picture.save(project.join("preview.png")).unwrap();
+            let text = format!(
+                r#"{{"title": "{name}", "type": "scene", "preview": "preview.png",
+                    "file": "scene.json", "tags": [{tags}]}}"#
+            );
+            fs::write(project.join("project.json"), text).unwrap();
+        }
+        settings.wallpaper_sources.wallpaper_engine_folders =
+            vec![projects.to_str().unwrap().into()];
+    });
+    window.harness.state_mut().page = Page::Library(Kind::Project);
+    window.wait_for("Harbor");
+    window.click(&format!("{} Tags", icons::TAG));
+    window.click("Anime");
+    window.wait_for("1 of 3");
+    // It stays open, because one tag often is not enough.
+    window.click("Nature");
+    window.wait_for("2 of 3");
+    window.click("Has all of them");
+    window.wait_for("0 of 3");
+    window.click("Clear all");
+    window.wait("everything", |harness| {
+        ["Harbor", "Meadow", "Reef"].iter().all(|name| harness.query_by_label(name).is_some())
+    });
+    let widest = window.harness.get_by_label("Has all of them").rect().right();
+    window.harness.run_steps(30);
+    assert_eq!(window.harness.get_by_label("Has all of them").rect().right(), widest);
+    let search = |harness: &Harness<'static, App>| {
+        harness.query_all_by_role(egui::accesskit::Role::TextInput).last().unwrap().focus();
+    };
+    search(&window.harness);
+    window.harness.step();
+    let input = window.harness.query_all_by_role(egui::accesskit::Role::TextInput).last();
+    input.unwrap().type_text("tag 3");
+    window.wait("fewer tags", |harness| harness.query_by_label("Nature").is_none());
+    assert!(window.has("Tag 3") && window.has("Tag 39") && !window.has("Tag 4"));
+    assert!(window.has("Has any of them"));
+    window.harness.key_press(Key::Escape);
+    window.harness.run_steps(3);
+    assert!(!window.has("Has any of them"));
+}
+
+#[cfg(unix)]
+#[test]
 fn walking_through_the_grid() {
     let mut window = Window::open("walking", |settings, folder| {
         settings.wallpaper_sources.image_folders = vec![pictures(folder)];
@@ -893,6 +953,7 @@ fn downloads_join_the_library() {
         name: "Misty forest".into(),
         kind: api::Kind::Image,
         thumbnail: "https://127.0.0.1:9/thumbnail".into(),
+        larger: None,
         download: "https://127.0.0.1:9/full".into(),
         page: "https://www.pexels.com/photo/77/".into(),
         size: Some((64, 36)),

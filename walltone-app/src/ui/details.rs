@@ -50,7 +50,7 @@ impl Selection {
     pub fn origin(&self) -> Origin {
         match self {
             Self::Local(wallpaper) => Origin::Local(wallpaper.clone()),
-            Self::Online(item) => Origin::Remote(item.thumbnail.as_str().into()),
+            Self::Online(item) => Origin::Remote(item.clone()),
         }
     }
 

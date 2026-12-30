@@ -2,7 +2,7 @@
 
 use super::backdrop;
 use super::icons;
-use super::pictures::{Origin, Picture, Pictures};
+use super::pictures::{Origin, Pictures, FADE};
 use super::style::{self, palette, Palette};
 use crate::settings::{Arrangement, ThumbnailSize};
 use egui::epaint::RectShape;
@@ -175,10 +175,10 @@ pub fn show<'a>(
     card: impl Fn(usize) -> Card<'a>,
     mut menu: impl FnMut(&mut Ui, usize),
 ) -> Clicked {
-    let (minimum, resolution) = match options.size {
-        ThumbnailSize::Small => (150.0, 320),
-        ThumbnailSize::Medium => (235.0, 480),
-        ThumbnailSize::Large => (350.0, 640),
+    let minimum = match options.size {
+        ThumbnailSize::Small => 150.0,
+        ThumbnailSize::Medium => 235.0,
+        ThumbnailSize::Large => 350.0,
     };
     let mut clicked = Clicked::default();
     // Next to the pictures, and not on top of them.
@@ -201,15 +201,12 @@ pub fn show<'a>(
         let far = focused.filter(|focused| !indices.contains(focused));
         for index in indices.chain(far) {
             let rect = plan.place(index).translate(origin);
-            let large = rect.width() > plan.tile.x * 1.5;
-            let resolution = if large { 640 } else { resolution };
             let hidden = options.away == Some(index);
             if hidden && ui.clip_rect().contains_rect(rect.shrink(rect.height() * 0.4)) {
                 clicked.home = Some(rect);
             }
             let card = card(index);
-            let (response, pressed) =
-                show_card(ui, pictures, (index, resolution), rect, hidden, options, &card);
+            let (response, pressed) = show_card(ui, pictures, index, rect, hidden, options, &card);
             match pressed {
                 Some(Pressed::Card) => clicked.selected = Some((index, rect)),
                 Some(Pressed::Set) => clicked.activated = Some(index),
@@ -274,7 +271,7 @@ enum Pressed {
 fn show_card(
     ui: &mut Ui,
     pictures: &mut Pictures,
-    (index, resolution): (usize, u32),
+    index: usize,
     rect: Rect,
     hidden: bool,
     options: Options,
@@ -311,9 +308,8 @@ fn show_card(
     let hovered = ui.rect_contains_pointer(rect) && ui.is_enabled();
     let hover = style::ease(ui, id.with("hover"), hovered || response.has_focus(), 0.2);
 
-    let resolution = best_width(resolution, ui.ctx().pixels_per_point());
     let look = Look { radius: CORNER, zoom: 1.0 + 0.07 * hover, opacity: 1.0 };
-    paint_picture(ui, pictures, &card.origin, resolution, rect, look);
+    paint_picture(ui, pictures, &card.origin, rect, look);
     if options.squares && (hovered || response.has_focus()) {
         if let Some(texture) = pictures.moving(ui.ctx(), &card.origin) {
             let uv = style::cover(texture.size_vec2(), rect.size());
@@ -438,12 +434,6 @@ fn arriving(ui: &Ui, rect: Rect, share: Option<f32>, accent: Color32) {
     painter.rect_filled(bar, 3, accent);
 }
 
-/// The smallest thumbnail that still is sharp.
-fn best_width(points: u32, scale: f32) -> u32 {
-    let wanted = (points as f32 * scale.max(1.0)) as u32;
-    super::pictures::WIDTHS.into_iter().rev().find(|width| *width >= wanted).unwrap_or(640)
-}
-
 /// Returns how wide it is.
 pub fn badge(ui: &Ui, at: Pos2, icon: &str, text: &str, fill: Color32, color: Color32) -> f32 {
     let label = style::Label::new(ui, icon, text, style::font(12.0));
@@ -467,51 +457,36 @@ impl Look {
 }
 
 /// Draws a thumbnail that covers the rectangle, or why there is none.
-pub fn paint_picture(
-    ui: &Ui,
-    pictures: &mut Pictures,
-    origin: &Origin,
-    resolution: u32,
-    rect: Rect,
-    look: Look,
-) {
+pub fn paint_picture(ui: &Ui, pictures: &mut Pictures, origin: &Origin, rect: Rect, look: Look) {
     let palette = palette(ui);
-    match pictures.get(origin, resolution) {
-        Picture::Ready(texture, age) => {
-            let fade = (age / 0.25).clamp(0.0, 1.0);
-            if fade < 1.0 {
-                placeholder(ui, rect, look, &palette);
-                ui.ctx().request_repaint();
-            }
-            let uv = style::cover(texture.size_vec2(), rect.size());
-            paint_texture(
-                ui,
-                texture.id(),
-                uv,
-                rect,
-                Look { opacity: look.opacity * fade, ..look },
-            );
-        }
-        Picture::Loading => placeholder(ui, rect, look, &palette),
-        Picture::Failed(error) => {
-            placeholder(ui, rect, look, &palette);
-            let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-            if rect.height() < 80.0 {
-                let icon = icons::IMAGE_OFF;
-                let place = Align2::CENTER_CENTER;
-                painter.text(rect.center(), place, icon, style::icon_font(16.0), palette.weak);
-                return;
-            }
-            let font = TextStyle::Small.resolve(ui.style());
-            let text = format!("{}\n{error}", icons::IMAGE_OFF);
-            let mut job =
-                egui::text::LayoutJob::simple(text, font, palette.weak, rect.width() - 32.0);
-            job.halign = egui::Align::Center;
-            let text = painter.layout_job(job);
-            let top = rect.center().y - text.size().y / 2.0;
-            painter.galley(pos2(rect.center().x, top), text, palette.weak);
-        }
+    let found = pictures.get(origin, rect.size() * ui.ctx().pixels_per_point());
+    let is_there = |layer: &super::pictures::Layer| layer.age >= FADE;
+    if !found.layers.iter().flatten().any(is_there) {
+        placeholder(ui, rect, look, &palette);
     }
+    for layer in found.layers.into_iter().flatten() {
+        let fade = (layer.age / FADE).clamp(0.0, 1.0);
+        if fade < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let uv = style::cover(layer.size, rect.size());
+        let look = Look { opacity: look.opacity * fade, ..look };
+        paint_texture(ui, layer.texture, uv, rect, look);
+    }
+    let Some(error) = found.error else { return };
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if rect.height() < 80.0 {
+        let (icon, place) = (icons::IMAGE_OFF, Align2::CENTER_CENTER);
+        painter.text(rect.center(), place, icon, style::icon_font(16.0), palette.weak);
+        return;
+    }
+    let font = TextStyle::Small.resolve(ui.style());
+    let text = format!("{}\n{error}", icons::IMAGE_OFF);
+    let mut job = egui::text::LayoutJob::simple(text, font, palette.weak, rect.width() - 32.0);
+    job.halign = egui::Align::Center;
+    let text = painter.layout_job(job);
+    let top = rect.center().y - text.size().y / 2.0;
+    painter.galley(pos2(rect.center().x, top), text, palette.weak);
 }
 
 fn placeholder(ui: &Ui, rect: Rect, look: Look, palette: &Palette) {
@@ -593,12 +568,5 @@ mod tests {
     fn only_a_few_are_visible() {
         let plan = Plan::new(1200.0, 235.0, 10_000, true, WIDE);
         assert!(plan.visible(50_000.0, 50_800.0).len() < 40);
-    }
-
-    #[test]
-    fn thumbnails_are_sharp_enough() {
-        assert_eq!(best_width(320, 1.0), 320);
-        assert_eq!(best_width(320, 1.25), 480);
-        assert_eq!(best_width(480, 2.0), 640);
     }
 }

@@ -13,6 +13,7 @@ mod library;
 mod login;
 mod movie;
 mod options;
+mod panel;
 mod pictures;
 mod playlists;
 mod settings;

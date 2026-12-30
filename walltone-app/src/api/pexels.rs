@@ -1,6 +1,8 @@
 //! <https://www.pexels.com/api/documentation/>
 
-use super::{capitalized, list, size, text, usable, Call, Filter, Input, Item, Kind, Page, Query};
+use super::{
+    capitalized, list, size, text, usable, Call, Filter, Input, Item, Kind, Larger, Page, Query,
+};
 use serde_json::Value;
 
 const PER_PAGE: u64 = 80;
@@ -69,6 +71,7 @@ fn photo(photo: &Value) -> Item {
         name: if name.is_empty() { format!("Photo {id}") } else { name },
         kind: Kind::Image,
         thumbnail: text(&photo["src"]["large"]),
+        larger: Larger::light(&photo["src"]["large2x"]),
         download: text(&photo["src"]["original"]),
         page: text(&photo["url"]),
         size: size(photo, "width", "height"),
@@ -90,6 +93,7 @@ fn video(video: &Value) -> Option<Item> {
         name: from_address(&page).unwrap_or_else(|| format!("Video {id}")),
         kind: Kind::Video,
         thumbnail: text(&video["image"]),
+        larger: None,
         download: text(&largest["link"]),
         size: size(largest, "width", "height"),
         author: video["user"]["name"].as_str().map(Into::into),
