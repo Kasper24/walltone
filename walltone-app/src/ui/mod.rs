@@ -123,6 +123,10 @@ pub struct App {
     /// Something may have been subscribed to in Steam, which is not here yet.
     visited_steam: bool,
     marks: Marks,
+    /// The playlist that wallpapers are being picked for.
+    adding: Option<List>,
+    /// What the running playlist was last told.
+    followed: Option<crate::settings::Playlist>,
     naming: Option<Naming>,
     /// Once the look of what is playing was taken over.
     styled: Option<()>,
@@ -206,6 +210,8 @@ impl App {
             scan: None,
             visited_steam: false,
             marks: Marks::default(),
+            adding: None,
+            followed: None,
             naming: None,
             styled: None,
             dragging: false,
@@ -334,8 +340,7 @@ impl App {
     /// Works out which wallpapers are on a screen right now.
     fn update_active(&mut self) {
         let mut active = HashSet::new();
-        let outputs = self.status.iter().flat_map(|status| &status.outputs);
-        for scene in outputs.filter_map(|output| output.scene.as_ref()) {
+        for scene in self.drawn() {
             if let Source::Auto { path }
             | Source::Image { path }
             | Source::Video { path }
@@ -373,11 +378,26 @@ impl App {
         self.fonts.check(&self.jobs.context, shown);
     }
 
+    /// What the daemon draws, except for what a scene is about to cover.
+    fn drawn(&self) -> impl Iterator<Item = &walltone_protocol::Scene> {
+        let playlist = self.status.iter().filter_map(|status| status.playlist.as_ref());
+        let covering = playlist
+            .filter(|playlist| {
+                playlist.current.as_ref().is_some_and(|path| Path::new(path).is_dir())
+            })
+            .map(|playlist| &playlist.playlist.style.outputs)
+            .next();
+        let is_covered = move |id: &str| {
+            covering.is_some_and(|all| all.is_empty() || all.iter().any(|output| output.id == id))
+        };
+        let outputs = self.status.iter().flat_map(|status| &status.outputs);
+        outputs.filter(move |o| !is_covered(&o.output.id)).filter_map(|o| o.scene.as_ref())
+    }
+
     /// Prefers what the daemon shows on the first screen.
     fn find_current(&self) -> Option<Arc<Wallpaper>> {
-        let outputs = self.status.iter().flat_map(|status| &status.outputs);
-        let path = outputs
-            .filter_map(|output| output.scene.as_ref())
+        let path = self
+            .drawn()
             .find_map(|scene| match &scene.source {
                 Source::Auto { path }
                 | Source::Image { path }
@@ -487,6 +507,7 @@ impl App {
                 self.shelves.values_mut().for_each(|shelf| shelf.scanned = false);
             }
             self.save();
+            self.follow_playlist();
         }
     }
 
@@ -502,7 +523,13 @@ impl App {
             Page::Playlists(list) => self.last_playlist = Some(list),
             Page::Settings(_) => {}
         }
-        self.marks.clear();
+        if self.adding.is_some() && matches!(self.page, Page::Library(_)) {
+            // They may come from several pages.
+            self.marks.start_anew();
+        } else {
+            self.adding = None;
+            self.marks.clear();
+        }
         self.viewer.open = false;
         // It has nowhere to fly back to.
         self.selection = None;

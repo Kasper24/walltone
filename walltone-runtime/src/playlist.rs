@@ -1,6 +1,7 @@
 //! Rotating through wallpapers.
 
 use crate::media;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use walltone_protocol::{Playlist, Scene, Source};
 
@@ -8,6 +9,8 @@ pub struct Rotation {
     pub playlist: Playlist,
     items: Vec<String>,
     index: usize,
+    /// The current one is not in the playlist any more, and goes when its time is up.
+    leaving: bool,
     pub next: Instant,
     failures: usize,
     forwards: bool,
@@ -27,10 +30,63 @@ impl Rotation {
         }
         let index =
             current.and_then(|path| items.iter().position(|item| item == path)).unwrap_or(0);
-        let mut rotation =
-            Self { playlist, items, index, next: now, failures: 0, forwards: true, random };
+        let mut rotation = Self {
+            playlist,
+            items,
+            index,
+            leaving: false,
+            next: now,
+            failures: 0,
+            forwards: true,
+            random,
+        };
         rotation.schedule(now);
         Ok(rotation)
+    }
+
+    /// Goes on with other wallpapers or another timing, from the same place.
+    pub fn update(&mut self, playlist: Playlist, now: Instant) -> Result<(), String> {
+        let mut fresh = media::expand(&playlist.items);
+        if fresh.is_empty() {
+            return Err("There are no wallpapers in that playlist.".into());
+        }
+        let current = self.current().to_string();
+        let left = {
+            let there: HashSet<&str> = fresh.iter().map(String::as_str).collect();
+            self.leaving = !there.contains(current.as_str());
+            let is_left = |item: &&String| **item == current || there.contains(item.as_str());
+            self.items.iter().filter(is_left).cloned().collect::<Vec<_>>()
+        };
+        if playlist.shuffle && self.playlist.shuffle {
+            // Only what is new needs a place, among those that are still to come.
+            let known: HashSet<&str> = left.iter().map(String::as_str).collect();
+            fresh.retain(|item| !known.contains(item.as_str()));
+            let mut items = left.clone();
+            let next = items.iter().position(|item| *item == current).map_or(0, |i| i + 1);
+            for item in fresh {
+                let place = next + self.random.below(items.len() - next + 1);
+                items.insert(place, item);
+            }
+            self.items = items;
+        } else {
+            if playlist.shuffle {
+                self.random.shuffle(&mut fresh);
+                fresh.retain(|item| *item != current);
+                fresh.insert(0, current.clone());
+            } else if self.leaving {
+                // Before the one that was going to be next.
+                let after = left.iter().skip_while(|item| **item != current).nth(1);
+                let place = after.and_then(|after| fresh.iter().position(|item| item == after));
+                fresh.insert(place.unwrap_or(fresh.len()), current.clone());
+            }
+            self.items = fresh;
+        }
+        self.index = self.items.iter().position(|item| *item == current).unwrap_or(0);
+        let was = std::mem::replace(&mut self.playlist, playlist);
+        if was.interval_secs != self.playlist.interval_secs {
+            self.schedule(now);
+        }
+        Ok(())
     }
 
     fn schedule(&mut self, now: Instant) {
@@ -48,11 +104,15 @@ impl Rotation {
     pub fn step(&mut self, forwards: bool, now: Instant) {
         self.schedule(now);
         self.forwards = forwards;
+        let gone = std::mem::take(&mut self.leaving) && self.items.len() > 1;
+        if gone {
+            self.items.remove(self.index);
+        }
         if !forwards {
             self.index = self.index.checked_sub(1).unwrap_or(self.items.len() - 1);
             return;
         }
-        self.index += 1;
+        self.index += usize::from(!gone);
         if self.index < self.items.len() {
             return;
         }
@@ -159,6 +219,59 @@ mod tests {
     fn resumes_where_it_was() {
         assert_eq!(rotation(false, Some("/b.png")).current(), "/b.png");
         assert_eq!(rotation(false, Some("/deleted.png")).current(), "/a.png");
+    }
+
+    fn changed(rotation: &Rotation, items: &[&str], shuffle: bool) -> Playlist {
+        let items = items.iter().map(ToString::to_string).collect();
+        Playlist { items, shuffle, ..rotation.playlist.clone() }
+    }
+
+    #[test]
+    fn changes_while_it_runs() {
+        let now = Instant::now();
+        let mut r = rotation(false, Some("/b.png"));
+        let next = r.next;
+        r.update(changed(&r, &["/d.png", "/c.png", "/b.png", "/a.png"], false), now).unwrap();
+        assert_eq!((r.current(), r.next), ("/b.png", next));
+        r.step(true, now);
+        assert_eq!(r.current(), "/a.png");
+
+        // What is on screen stays there, but does not come back.
+        let mut r = rotation(false, Some("/b.png"));
+        r.update(changed(&r, &["/a.png", "/c.png"], false), now).unwrap();
+        assert_eq!(r.current(), "/b.png");
+        for expected in ["/c.png", "/a.png", "/c.png"] {
+            r.step(true, now);
+            assert_eq!(r.current(), expected);
+        }
+        let mut r = rotation(false, Some("/c.png"));
+        r.update(changed(&r, &["/a.png", "/b.png"], false), now).unwrap();
+        r.step(false, now);
+        assert_eq!(r.current(), "/b.png");
+
+        assert!(r.update(changed(&r, &[], false), now).is_err());
+        assert_eq!(r.current(), "/b.png");
+    }
+
+    #[test]
+    fn what_is_new_comes_up_in_the_same_round() {
+        let now = Instant::now();
+        for _ in 0..50 {
+            let mut r = rotation(true, None);
+            let first = r.current().to_string();
+            r.step(true, now);
+            let current = r.current().to_string();
+            let all = ["/a.png", "/b.png", "/c.png", "/d.png", "/e.png"];
+            r.update(changed(&r, &all, true), now).unwrap();
+            assert_eq!(r.current(), current);
+            let mut seen = vec![first, current];
+            for _ in 0..3 {
+                r.step(true, now);
+                seen.push(r.current().to_string());
+            }
+            seen.sort_unstable();
+            assert_eq!(seen, all);
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! What can be done with wallpapers without opening them, one or many at a time.
 
 use super::dock::floating;
+use super::playlists::List;
 use super::{icons, style, App, Page, Selection};
 use crate::events::Event;
 use crate::library::{self, Kind, Wallpaper};
@@ -42,6 +43,11 @@ impl Marks {
 
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Ranges cannot start on another page.
+    pub fn start_anew(&mut self) {
+        self.anchor = None;
     }
 
     pub fn toggle(&mut self, all: &[Arc<Wallpaper>], index: usize) {
@@ -190,6 +196,25 @@ impl App {
         }
     }
 
+    fn add_favorites(&mut self, keys: &[String]) {
+        if !keys.iter().all(|key| self.is_favorite(key)) {
+            self.toggle_favorites(keys);
+        }
+    }
+
+    /// Whether a click picks a wallpaper instead of opening it.
+    pub fn is_marking(&self) -> bool {
+        self.adding.is_some() || !self.marks.is_empty()
+    }
+
+    fn stop_marking(&mut self) {
+        self.marks.clear();
+        if let Some(list) = self.adding.take() {
+            self.page = Page::Playlists(list);
+            self.page_changed();
+        }
+    }
+
     pub fn marked(&self) -> Vec<Arc<Wallpaper>> {
         self.marks.keys.iter().filter_map(|key| self.wallpaper(key)).cloned().collect()
     }
@@ -291,8 +316,8 @@ impl App {
             return;
         }
         let pressed = |key| context.input_mut(|input| input.consume_key(Modifiers::NONE, key));
-        if !self.marks.is_empty() && pressed(Key::Escape) {
-            return self.marks.clear();
+        if self.is_marking() && pressed(Key::Escape) {
+            return self.stop_marking();
         }
         let Some(shelf) = self.shelves.get(&kind) else { return };
         let everything = KeyboardShortcut::new(Modifiers::COMMAND, Key::A);
@@ -314,6 +339,9 @@ impl App {
 
     /// Takes the place of what is on the screen while something is marked.
     pub fn show_marks(&mut self, context: &Context, shown: bool) {
+        if let Some(list) = self.adding {
+            return self.show_adding(context, shown, list);
+        }
         let shown = shown && !self.marks.is_empty();
         let mut chosen = None;
         floating(context, Id::new("marks"), shown, |ui| {
@@ -358,6 +386,37 @@ impl App {
         });
         if let Some((action, wallpapers)) = chosen {
             self.perform(action, &wallpapers);
+        }
+    }
+
+    /// The same place while wallpapers are picked for a playlist.
+    fn show_adding(&mut self, context: &Context, shown: bool, list: List) {
+        let (mut done, mut cancelled) = (false, false);
+        let count = self.marks.keys.len();
+        let mut name = self.playlist_name(list).to_string();
+        if name.chars().count() > 24 {
+            name = name.chars().take(23).chain(['…']).collect();
+        }
+        floating(context, Id::new("marks"), shown, |ui| {
+            ui.add_space(8.0);
+            let text = match count {
+                0 => format!("Pick wallpapers for {name}"),
+                count => format!("{count} for {name}"),
+            };
+            ui.label(style::bold(text, 14.0));
+            ui.add_space(10.0);
+            done = style::primary_button(ui, count > 0, icons::CHECK, "Add").clicked();
+            cancelled = style::icon_button(ui, icons::X, "Cancel").clicked();
+        });
+        if done {
+            let keys = self.marks.keys.clone();
+            match list {
+                List::Own(index) => self.add_to_playlist(index, &keys),
+                _ => self.add_favorites(&keys),
+            }
+        }
+        if done || cancelled {
+            self.stop_marking();
         }
     }
 }

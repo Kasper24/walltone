@@ -370,7 +370,7 @@ impl App {
     pub fn remove_wallpaper(&mut self) {
         self.settings.internal.last_wallpaper.clear();
         self.update_active();
-        self.service.send(Request::Clear { outputs: Vec::new() });
+        self.service.send(Request::Clear { outputs: Vec::new(), after_ms: 0 });
         self.jobs.run(|_| {
             crate::engine::stop();
             Event::Done

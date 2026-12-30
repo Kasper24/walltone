@@ -63,6 +63,7 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
 - **Playlists:**
   - Wallpapers that change every few minutes or hours, shuffled or in order, also when the window is closed
   - Mix pictures, videos, shaders and Wallpaper Engine scenes, or add whole folders
+  - Drag wallpapers into the order you like. Changes count right away, also while it plays
   - Your favorites are a playlist too
 
 - **Advanced Organization:**

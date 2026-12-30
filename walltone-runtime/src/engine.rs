@@ -40,6 +40,8 @@ pub struct Engine {
     rotation: Option<Rotation>,
     /// Outputs where the playlist has another program show something.
     elsewhere: Vec<String>,
+    /// Screens that are drawn until something else covers them.
+    behind: Vec<Behind>,
     random: Random,
     paused: bool,
     on_battery: bool,
@@ -50,6 +52,16 @@ pub struct Engine {
 }
 
 /// One connected output.
+/// How long another program may need until it shows something.
+const LOADING_ELSEWHERE: Duration = Duration::from_secs(4);
+
+struct Behind {
+    output: String,
+    /// Nothing happens if it shows something newer by then.
+    ticket: u64,
+    until: Instant,
+}
+
 struct Screen {
     info: Output,
     surface: Option<Surface>,
@@ -158,6 +170,7 @@ impl Engine {
             state_file,
             rotation: None,
             elsewhere: Vec::new(),
+            behind: Vec::new(),
             random: Random::new(),
             paused: false,
             on_battery: power::on_battery(),
@@ -212,7 +225,9 @@ impl Engine {
             }
             Request::Status => Ok(json!(self.status())),
             Request::Set(scene) => return self.set(scene, reply),
-            Request::Clear { outputs } => self.clear(&outputs),
+            Request::Clear { outputs, after_ms } => {
+                self.clear(&outputs, now + Duration::from_millis(after_ms))
+            }
             Request::Pause { paused } => {
                 self.paused = paused.unwrap_or(!self.paused);
                 Ok(json!({ "paused": self.paused }))
@@ -230,6 +245,7 @@ impl Engine {
                 Ok(json!(self.saved.config))
             }
             Request::Playlist(playlist) => self.start_playlist(playlist, now),
+            Request::UpdatePlaylist(playlist) => self.update_playlist(playlist, now),
             Request::Next => self.step_playlist(true, now),
             Request::Previous => self.step_playlist(false, now),
             Request::StopPlaylist => {
@@ -258,7 +274,11 @@ impl Engine {
                 .iter()
                 .map(|screen| OutputStatus {
                     output: screen.info.clone(),
-                    scene: screen.current.as_ref().map(|shown| (*shown.scene).clone()),
+                    scene: screen
+                        .current
+                        .as_ref()
+                        .filter(|_| !self.is_covered(screen))
+                        .map(|shown| (*shown.scene).clone()),
                     transitioning: screen.change.is_some(),
                     frames: screen.frames,
                     decoder: screen
@@ -369,7 +389,7 @@ impl Engine {
         });
     }
 
-    fn clear(&mut self, ids: &[String]) -> Result<Value, String> {
+    fn clear(&mut self, ids: &[String], until: Instant) -> Result<Value, String> {
         if let Some(unknown) = ids.iter().find(|id| self.screen(id).is_none()) {
             return Err(format!("There is no output {unknown}."));
         }
@@ -379,14 +399,14 @@ impl Engine {
             if ids.is_empty() || ids.contains(&screen.info.id) {
                 // Also outranks anything still loading.
                 screen.ticket = self.next_ticket;
-                screen.current = None;
-                screen.change = None;
+                let output = screen.info.id.clone();
+                self.behind.push(Behind { output, ticket: screen.ticket, until });
             }
         }
         self.next_ticket += 1;
         self.saved.forget(ids);
         self.save();
-        self.close_unused();
+        self.empty_covered(Instant::now());
         Ok(Value::Null)
     }
 
@@ -420,6 +440,15 @@ impl Engine {
         self.rotation = Some(rotation);
         self.saved.playlist = Some(playlist);
         self.show_from_playlist(None);
+        Ok(json!({ "count": count }))
+    }
+
+    fn update_playlist(&mut self, playlist: Playlist, now: Instant) -> Result<Value, String> {
+        let rotation = self.rotation.as_mut().ok_or("No playlist is running.")?;
+        rotation.update(playlist.clone(), now)?;
+        let count = rotation.len();
+        self.saved.playlist = Some(playlist);
+        self.save();
         Ok(json!({ "count": count }))
     }
 
@@ -457,6 +486,29 @@ impl Engine {
         self.spawn_load(purpose, None, move || media::show_project(Some(&project), &ids));
     }
 
+    /// Whether a screen only still draws because nothing else does yet.
+    fn is_covered(&self, screen: &Screen) -> bool {
+        self.behind.iter().any(|b| b.output == screen.info.id && b.ticket == screen.ticket)
+    }
+
+    fn empty_covered(&mut self, now: Instant) {
+        let (done, left) =
+            std::mem::take(&mut self.behind).into_iter().partition(|behind| now >= behind.until);
+        self.behind = left;
+        let done: Vec<Behind> = done;
+        if done.is_empty() {
+            return;
+        }
+        for behind in done {
+            let screen = self.screen_mut(&behind.output);
+            if let Some(screen) = screen.filter(|screen| screen.ticket == behind.ticket) {
+                screen.current = None;
+                screen.change = None;
+            }
+        }
+        self.close_unused();
+    }
+
     /// The other program is drawing now, so there is nothing to do here.
     fn shown_elsewhere(&mut self, ticket: u64, targets: Vec<(String, Scaling)>) {
         if let Some(rotation) = &mut self.rotation {
@@ -467,13 +519,12 @@ impl Engine {
                 continue;
             };
             screen.ticket = ticket;
-            screen.current = None;
-            screen.change = None;
+            let until = Instant::now() + LOADING_ELSEWHERE;
+            self.behind.push(Behind { output: id.clone(), ticket, until });
             if !self.elsewhere.contains(&id) {
                 self.elsewhere.push(id);
             }
         }
-        self.close_unused();
     }
 
     /// Ends what was in front of the pictures that are drawn here now.
@@ -646,11 +697,13 @@ impl Engine {
         }
         let now = Instant::now();
         self.collect_loaded(now);
+        self.empty_covered(now);
 
         if self.rotation.as_ref().is_some_and(|r| now >= r.next) {
             let _ = self.step_playlist(true, now);
         }
         let mut deadlines: Vec<Instant> = self.rotation.iter().map(|r| r.next).collect();
+        deadlines.extend(self.behind.iter().map(|behind| behind.until));
 
         let media = self.media_in_use();
         let animated = media.iter().any(|(m, _)| m.borrow().is_animated());

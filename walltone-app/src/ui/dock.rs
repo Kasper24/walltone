@@ -46,7 +46,7 @@ impl App {
         let shown = has_dock && !self.viewer.open;
         self.show_marks(context, shown);
         let nothing = self.status.is_none() && self.scenes.is_empty();
-        let shown = shown && !nothing && self.marks.is_empty();
+        let shown = shown && !nothing && !self.is_marking();
         floating(context, Id::new("dock"), shown, |ui| self.dock(ui));
     }
 

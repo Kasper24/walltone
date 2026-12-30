@@ -9,7 +9,9 @@ use super::{icons, App, Page, Selection};
 use crate::events::{Event, Pick};
 use crate::library::{Kind, Wallpaper};
 use crate::settings::{Playlist, Timing};
-use egui::{pos2, vec2, Color32, Context, Key, Rect, Sense, Shadow, Ui, WidgetInfo, WidgetType};
+use egui::{
+    pos2, vec2, Color32, Context, Key, Modifiers, Rect, Sense, Shadow, Ui, WidgetInfo, WidgetType,
+};
 use std::sync::Arc;
 use walltone_protocol::{PlaylistStyle, Request, Scaling, Target, TransitionKind};
 
@@ -26,6 +28,14 @@ pub enum List {
 const FAVORITES: &str = "Favorites";
 const EVERYTHING: &str = "Images & videos";
 
+/// What somebody did with one of the wallpapers in a playlist.
+enum Change {
+    Remove(usize),
+    /// Before the one that has the second place now.
+    Move(usize, usize),
+    Open(usize, Rect),
+}
+
 /// While somebody thinks of a name.
 pub struct Naming {
     text: String,
@@ -35,8 +45,23 @@ pub struct Naming {
     keys: Vec<String>,
 }
 
+fn seconds(timing: Timing) -> u64 {
+    (timing.minutes * 60.0).round().max(1.0) as u64
+}
+
+/// Others may be in between that cannot be found at the moment.
+fn move_before(keys: &mut Vec<String>, key: &str, before: Option<&str>) {
+    if before == Some(key) {
+        return;
+    }
+    let Some(from) = keys.iter().position(|item| item == key) else { return };
+    let key = keys.remove(from);
+    let to = before.and_then(|before| keys.iter().position(|item| item == before));
+    keys.insert(to.unwrap_or(keys.len()), key);
+}
+
 impl App {
-    fn playlist_name(&self, list: List) -> &str {
+    pub fn playlist_name(&self, list: List) -> &str {
         match list {
             List::Favorites => FAVORITES,
             List::Everything => EVERYTHING,
@@ -100,11 +125,7 @@ impl App {
     }
 
     pub fn playlists_page(&mut self, ui: &mut Ui, list: List) {
-        for kind in [Kind::Image, Kind::Video, Kind::Project, Kind::Shader] {
-            if !self.shelves.get(&kind).is_some_and(|shelf| shelf.scanned) {
-                self.scan(kind);
-            }
-        }
+        self.scan_for_playlists();
         let items = self.playlist_items(list);
         let running = self.status.as_ref().and_then(|status| status.playlist.as_ref());
         let running = running.filter(|_| self.playing() == Some(list));
@@ -205,9 +226,13 @@ impl App {
                     }
                 }
             }
-            let text = if running.is_some() { "Start over" } else { "Play" };
+            // Everything else is changed while it runs.
+            let is_new = running.is_none();
+            let text = if is_new { "Play" } else { "Apply and start over" };
             let enabled = !items.is_empty() || folders > 0;
-            if style::primary_button(ui, enabled, icons::PLAY, text).clicked() {
+            if (is_new || self.has_other_look())
+                && style::primary_button(ui, enabled, icons::PLAY, text).clicked()
+            {
                 self.play_list(list, items);
             }
             if let List::Own(index) = list {
@@ -227,8 +252,9 @@ impl App {
             1 => "1 wallpaper".into(),
             count => format!("{count} wallpapers"),
         };
-        let mut removed = None;
-        let mut opened = None;
+        let in_order = list != List::Everything && !self.timing(list).shuffle;
+        let mut change = None;
+        let mut adding = false;
         card(ui, &title, |ui| {
             match list {
                 List::Everything => {
@@ -239,21 +265,31 @@ impl App {
                     ui.weak("Click the heart on a wallpaper in your library, or press F.");
                 }
                 List::Own(_) => {
-                    ui.weak(
-                        "Right-click a wallpaper in your library and add it to this playlist. \
-                         With Ctrl and a click you can pick several at once.",
-                    );
+                    ui.weak("Pick some from your library, or drop files here.");
                 }
             }
-            (removed, opened) = self.small_tiles(ui, items, list != List::Everything);
+            change = self.small_tiles(ui, items, list != List::Everything, in_order);
+            if in_order && items.len() > 1 {
+                ui.weak("Drag them to change the order.");
+            }
+            let mut add = |ui: &mut Ui| {
+                let text = "Add wallpapers…";
+                adding = style::button(ui, true, icons::PLUS, text, None).clicked();
+            };
+            if list != List::Everything {
+                ui.add_space(6.0);
+            }
+            if list == List::Favorites {
+                add(ui);
+            }
             if let List::Own(index) = list {
                 let jobs = &self.jobs;
                 let Some(own) = self.settings.desktop.playlists.get_mut(index) else { return };
-                ui.add_space(6.0);
                 if !own.folders.is_empty() {
                     ui.weak("And everything in these folders:");
                 }
                 super::settings::path_list(ui, &mut own.folders, |ui| {
+                    add(ui);
                     let (icon, text) = (icons::FOLDER_PLUS, "Add a folder…");
                     if style::button(ui, true, icon, text, None).clicked() {
                         jobs.pick_folder(Pick::PlaylistFolder(index));
@@ -261,32 +297,45 @@ impl App {
                 });
             }
         });
-        if let Some(key) = removed.map(|index| items[index].key()) {
-            match list {
-                List::Favorites => self.toggle_favorites(&[key]),
-                List::Own(index) => {
-                    if let Some(own) = self.settings.desktop.playlists.get_mut(index) {
-                        own.items.retain(|item| *item != key);
-                    }
-                }
-                List::Everything => {}
+        if adding {
+            self.adding = Some(list);
+            self.page = Page::Library(self.last_library);
+            return self.page_changed();
+        }
+        let keys = match list {
+            List::Favorites => &mut self.settings.desktop.favorites,
+            List::Own(index) if index < self.settings.desktop.playlists.len() => {
+                &mut self.settings.desktop.playlists[index].items
             }
-        } else if let Some((index, rect)) = opened {
-            self.select(Selection::Local(items[index].clone()), Some(rect), None);
+            _ => &mut Vec::new(),
+        };
+        match change {
+            Some(Change::Remove(index)) => {
+                let key = items[index].key();
+                keys.retain(|item| *item != key);
+            }
+            Some(Change::Move(from, to)) => {
+                let before = items.get(to).map(|wallpaper| wallpaper.key());
+                move_before(keys, &items[from].key(), before.as_deref());
+            }
+            Some(Change::Open(index, rect)) => {
+                self.select(Selection::Local(items[index].clone()), Some(rect), None);
+            }
+            None => {}
         }
     }
 
-    /// Returns the one to remove, and the one to open with its place.
     fn small_tiles(
         &mut self,
         ui: &mut Ui,
         items: &[Arc<Wallpaper>],
         removable: bool,
-    ) -> (Option<usize>, Option<(usize, Rect)>) {
+        movable: bool,
+    ) -> Option<Change> {
         const GAP: f32 = 8.0;
-        let (mut removed, mut opened) = (None, None);
+        let mut change = None;
         if items.is_empty() {
-            return (removed, opened);
+            return None;
         }
         let columns = ((ui.available_width() + GAP) / (104.0 + GAP)).floor().max(2.0);
         let width = (ui.available_width() - GAP * (columns - 1.0)) / columns;
@@ -298,23 +347,65 @@ impl App {
         // Many of them would push everything else away.
         egui::ScrollArea::vertical().id_salt("tiles").max_height(all.y).show(ui, |ui| {
             let (area, _) = ui.allocate_exact_size(vec2(all.x, height), Sense::hover());
-            for (index, wallpaper) in items.iter().enumerate() {
+            let place_of = |index: usize| {
                 let step = vec2((index % columns) as f32, (index / columns) as f32);
-                let rect = Rect::from_min_size(area.min + step * (size + vec2(GAP, GAP)), size);
-                if !ui.is_rect_visible(rect) {
+                Rect::from_min_size(area.min + step * (size + vec2(GAP, GAP)), size)
+            };
+            let sense = if movable { Sense::click_and_drag() } else { Sense::click() };
+            let mut held = None;
+            for (index, wallpaper) in items.iter().enumerate() {
+                let rect = place_of(index);
+                let id = ui.id().with(("tile", &wallpaper.path));
+                // One that is held must not get lost when it is scrolled away.
+                if !ui.is_rect_visible(rect) && !ui.ctx().is_being_dragged(id) {
                     continue;
                 }
-                let id = ui.id().with(("tile", &wallpaper.path));
-                let response = ui.interact(rect, id, Sense::click());
+                let response = ui.interact(rect, id, sense);
                 let name = &wallpaper.name;
                 response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
-                let origin = Origin::Local(wallpaper.clone());
-                let hovered = ui.rect_contains_pointer(rect);
+                let is_held = response.dragged() || response.drag_stopped();
+                let dragging = ui.input(|input| input.pointer.is_decidedly_dragging());
+                let hovered = ui.rect_contains_pointer(rect) && !dragging;
                 let zoom = 1.0 + 0.07 * style::ease(ui, id.with("hover"), hovered, 0.15);
-                let look = Look { zoom, ..Look::rounded(9) };
+                let opacity = if is_held { 0.3 } else { 1.0 };
+                let look = Look { zoom, opacity, ..Look::rounded(9) };
+                let origin = Origin::Local(wallpaper.clone());
                 grid::paint_picture(ui, &mut self.pictures, &origin, 320, rect, look);
                 style::focus_ring(ui, &response, rect, 9);
-                if removable && (hovered || response.has_focus()) {
+                if is_held {
+                    held = response.interact_pointer_pos().map(|at| (index, at, origin));
+                    if response.drag_stopped() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+                    }
+                }
+                if movable && response.has_focus() {
+                    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::ALT, key));
+                    if pressed(Key::ArrowLeft) && index > 0 {
+                        change = Some(Change::Move(index, index - 1));
+                    } else if pressed(Key::ArrowRight) && index + 1 < items.len() {
+                        change = Some(Change::Move(index, index + 2));
+                    }
+                }
+                if removable {
+                    // The same without dragging.
+                    response.context_menu(|ui| {
+                        let mut entry = |ui: &mut Ui, icon: &str, text: &str, what| {
+                            if ui.button(format!("{icon}   {text}")).clicked() {
+                                change = Some(what);
+                            }
+                        };
+                        if movable && index > 0 {
+                            let what = Change::Move(index, 0);
+                            entry(ui, icons::SKIP_BACK, "Move to the start", what);
+                        }
+                        if movable && index + 1 < items.len() {
+                            let what = Change::Move(index, items.len());
+                            entry(ui, icons::SKIP_FORWARD, "Move to the end", what);
+                        }
+                        entry(ui, icons::X, "Remove", Change::Remove(index));
+                    });
+                }
+                if removable && (hovered || response.has_focus()) && held.is_none() {
                     let place = Rect::from_center_size(
                         rect.right_top() + vec2(-16.0, 16.0),
                         vec2(24.0, 24.0),
@@ -322,16 +413,61 @@ impl App {
                     let about = "Remove from this playlist";
                     let id = id.with("remove");
                     if style::icon_button_at(ui, place, id, icons::X, about).clicked() {
-                        removed = Some(index);
+                        change = Some(Change::Remove(index));
                         continue;
                     }
                 }
-                if response.on_hover_text(name).clicked() {
-                    opened = Some((index, rect));
+                let clicked = response.clicked();
+                if !is_held {
+                    response.on_hover_text(name);
+                }
+                if clicked {
+                    change = Some(Change::Open(index, rect));
                 }
             }
+            let Some((from, at, origin)) = held else { return };
+            // Between the two that are closest.
+            let row = ((at.y - area.top()) / (size.y + GAP)).floor().clamp(0.0, rows - 1.0);
+            let column = ((at.x - area.left()) / (size.x + GAP)).round().max(0.0) as usize;
+            let column = column.min(columns);
+            let to = (row as usize * columns + column).min(items.len());
+            let next_to = place_of(to.saturating_sub(usize::from(column == columns)));
+            let x = if column == columns {
+                next_to.right() + GAP / 2.0
+            } else {
+                next_to.left() - GAP / 2.0
+            };
+            let x = x.clamp(ui.clip_rect().left() + 1.5, ui.clip_rect().right() - 1.5);
+            if to != from && to != from + 1 {
+                let line = egui::Stroke::new(3.0_f32, style::palette(ui).accent);
+                ui.painter().vline(x, next_to.y_range(), line);
+            }
+            if ui.input(|input| input.pointer.any_released()) {
+                if to != from && to != from + 1 {
+                    change = Some(Change::Move(from, to));
+                }
+                return;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let seen = ui.clip_rect();
+            let by = if at.y < seen.top() + 16.0 {
+                6.0
+            } else if at.y > seen.bottom() - 16.0 {
+                -6.0
+            } else {
+                0.0
+            };
+            if by != 0.0 && seen.height() < height {
+                ui.scroll_with_delta(vec2(0.0, by));
+                ui.ctx().request_repaint();
+            }
+            let layer = egui::LayerId::new(egui::Order::Tooltip, ui.id().with("held"));
+            let mut above = ui.new_child(egui::UiBuilder::new().layer_id(layer));
+            above.set_clip_rect(ui.ctx().content_rect());
+            let (rect, look) = (Rect::from_center_size(at, size), Look::rounded(9));
+            grid::paint_picture(&above, &mut self.pictures, &origin, 320, rect, look);
         });
-        (removed, opened.filter(|_| removed.is_none()))
+        change
     }
 
     fn playlist_options(&mut self, ui: &mut Ui, list: List) {
@@ -475,7 +611,7 @@ impl App {
 
     // ---- playing --------------------------------------------------------
 
-    fn play_list(&mut self, list: List, items: &[Arc<Wallpaper>]) {
+    fn playlist_paths(&self, list: List, items: &[Arc<Wallpaper>]) -> Vec<String> {
         let sources = &self.settings.wallpaper_sources;
         let mut paths: Vec<_> = match list {
             // Files that are added later belong to it as well.
@@ -490,22 +626,99 @@ impl App {
         }
         paths.retain(|path| !path.trim().is_empty());
         let expand = |path: &String| crate::library::expand_home(path).to_string_lossy().into();
-        let timing = *self.timing(list);
+        paths.iter().map(expand).collect()
+    }
+
+    fn playlist_style(&self) -> PlaylistStyle {
         let target = |id: &String| Target { id: id.clone(), scaling: None };
+        PlaylistStyle {
+            outputs: self.look.outputs.iter().map(target).collect(),
+            scaling: self.look.scaling,
+            transition: self.look.transition.clone(),
+            effects: self.look.effects.clone(),
+        }
+    }
+
+    /// Whether what is running looks different from what was chosen here.
+    fn has_other_look(&self) -> bool {
+        let running = self.status.as_ref().and_then(|status| status.playlist.as_ref());
+        running.is_some_and(|running| running.playlist.style != self.playlist_style())
+    }
+
+    fn play_list(&mut self, list: List, items: &[Arc<Wallpaper>]) {
+        let timing = *self.timing(list);
         let playlist = walltone_protocol::Playlist {
-            items: paths.iter().map(expand).collect(),
-            interval_secs: (timing.minutes * 60.0).round().max(1.0) as u64,
+            items: self.playlist_paths(list, items),
+            interval_secs: seconds(timing),
             shuffle: timing.shuffle,
-            style: PlaylistStyle {
-                outputs: self.look.outputs.iter().map(target).collect(),
-                scaling: self.look.scaling,
-                transition: self.look.transition.clone(),
-                effects: self.look.effects.clone(),
-            },
+            style: self.playlist_style(),
         };
+        self.followed = None;
         self.settings.desktop.transition = self.look.transition.clone();
         self.settings.desktop.playing = self.playlist_name(list).into();
         self.start_playlist(playlist);
+    }
+
+    /// Tells the daemon when what is running has been changed.
+    pub fn follow_playlist(&mut self) {
+        let Some(list) = self.playing() else {
+            self.followed = None;
+            return;
+        };
+        let timing = *self.timing(list);
+        let desktop = &self.settings.desktop;
+        let sources = &self.settings.wallpaper_sources;
+        let (items, folders) = match list {
+            List::Favorites => (desktop.favorites.clone(), Vec::new()),
+            List::Everything => {
+                let all = sources.image_folders.iter().chain(&sources.video_folders);
+                (Vec::new(), all.cloned().collect())
+            }
+            List::Own(index) => {
+                let own = &desktop.playlists[index];
+                (own.items.clone(), own.folders.clone())
+            }
+        };
+        let wanted = Playlist { name: String::new(), items, folders, timing };
+        if self.followed.is_none() {
+            self.followed = Some(wanted);
+            return;
+        }
+        if self.followed.as_ref() == Some(&wanted) {
+            return;
+        }
+        // One from before an update would not understand.
+        let Some(status) = self.status.as_ref().filter(|status| status.protocol >= 3) else {
+            return;
+        };
+        let Some(style) = status.playlist.as_ref().map(|running| running.playlist.style.clone())
+        else {
+            return;
+        };
+        if !self.scan_for_playlists() {
+            // Once everything has been found.
+            return;
+        }
+        self.followed = Some(wanted);
+        let items = self.playlist_paths(list, &self.playlist_items(list));
+        if items.is_empty() {
+            return self.stop_playlist();
+        }
+        let (interval_secs, shuffle) = (seconds(timing), timing.shuffle);
+        let playlist = walltone_protocol::Playlist { items, interval_secs, shuffle, style };
+        self.service.send(Request::UpdatePlaylist(playlist));
+    }
+
+    /// Returns whether everything that can be in a playlist is known.
+    fn scan_for_playlists(&mut self) -> bool {
+        let mut done = true;
+        for kind in [Kind::Image, Kind::Video, Kind::Project, Kind::Shader] {
+            if !self.shelves.get(&kind).is_some_and(|shelf| shelf.scanned) {
+                self.scan(kind);
+                done = false;
+            }
+        }
+        done
     }
 
     fn start_playlist(&mut self, playlist: walltone_protocol::Playlist) {
@@ -556,10 +769,12 @@ impl App {
 
     /// What something from a playlist is called in the library.
     fn name_of(&self, path: &str) -> String {
-        match self.current.as_ref().filter(|current| current.path == std::path::Path::new(path)) {
-            Some(current) => current.name.clone(),
-            None => name_of(path),
-        }
+        let place = std::path::Path::new(path);
+        // The names of folders are ids.
+        let id = place.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let known = self.wallpaper(path).or_else(|| self.wallpaper(id));
+        let known = known.filter(|wallpaper| wallpaper.path == place);
+        known.map_or_else(|| name_of(path), |wallpaper| wallpaper.name.clone())
     }
 
     fn cover_flow(&mut self, ui: &mut Ui, pictures: &[Arc<Wallpaper>]) {
@@ -628,6 +843,20 @@ fn parse_duration(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_past_what_is_missing() {
+        let moved = |key, before| {
+            let mut keys = ["a", "gone", "b", "c"].map(String::from).to_vec();
+            move_before(&mut keys, key, before);
+            keys.join(" ")
+        };
+        assert_eq!(moved("c", Some("a")), "c a gone b");
+        assert_eq!(moved("a", Some("c")), "gone b a c");
+        assert_eq!(moved("a", None), "gone b c a");
+        assert_eq!(moved("b", Some("b")), "a gone b c");
+        assert_eq!(moved("x", Some("b")), "a gone b c");
+    }
 
     #[test]
     fn durations() {

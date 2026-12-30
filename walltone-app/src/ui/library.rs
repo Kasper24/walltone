@@ -173,6 +173,7 @@ impl App {
             Kind::Shader => 1,
         };
         let menu = self.menu();
+        let marking = self.is_marking();
         let Some(shelf) = self.shelves.get_mut(&kind) else { return };
         shelf.update(&self.settings.desktop.favorites);
         if shelf.all.is_empty() && !shelf.scanning {
@@ -205,7 +206,7 @@ impl App {
             arrangement: desktop.arrangement,
             away: self.viewer.away(),
             squares: kind == Kind::Project,
-            marking: !self.marks.is_empty(),
+            marking,
         };
         let favorites: HashSet<_> = desktop.favorites.iter().map(String::as_str).collect();
         let marks = &self.marks;
@@ -260,7 +261,7 @@ impl App {
         }
         let modifiers = ui.input(|input| input.modifiers);
         let marked = clicked.marked.or_else(|| {
-            let marking = !self.marks.is_empty() || modifiers.command || modifiers.shift;
+            let marking = marking || modifiers.command || modifiers.shift;
             clicked.selected.filter(|_| marking).map(|(index, _)| index)
         });
         if let Some(index) = marked {

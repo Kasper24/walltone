@@ -11,7 +11,7 @@ pub use client::{daemon_binary, Client, ClientError};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a change would confuse an older client.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestEnvelope {
@@ -45,6 +45,9 @@ pub enum Request {
     Clear {
         #[serde(default)]
         outputs: Vec<String>,
+        /// Keep drawing them for this long, until another program covers them.
+        #[serde(default)]
+        after_ms: u64,
     },
     /// Pause or resume animation. Toggles when `paused` is omitted.
     Pause {
@@ -54,6 +57,8 @@ pub enum Request {
     Configure(ConfigPatch),
     /// Rotate through a set of wallpapers.
     Playlist(Playlist),
+    /// Change the running playlist. What is on screen stays until its time is up.
+    UpdatePlaylist(Playlist),
     Next,
     Previous,
     StopPlaylist,

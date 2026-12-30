@@ -375,7 +375,7 @@ pub fn run() -> Result<(), String> {
         Command::Next => Request::Next,
         Command::Prev => Request::Previous,
         Command::StopPlaylist => Request::StopPlaylist,
-        Command::Clear { outputs } => Request::Clear { outputs },
+        Command::Clear { outputs } => Request::Clear { outputs, after_ms: 0 },
         Command::Pause => Request::Pause { paused: Some(true) },
         Command::Resume => Request::Pause { paused: Some(false) },
         Command::Toggle => Request::Pause { paused: None },

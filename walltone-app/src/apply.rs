@@ -138,7 +138,9 @@ pub fn show(
         screens.extend(on_outputs(wallpaper, look, &outputs));
         engine::show(&screens, assets)?;
         // Otherwise it would come back the next time the daemon starts.
-        client.request(Request::Clear { outputs: outputs.clone() }).map_err(sentence)?;
+        // It takes a while to load, and until then there should be something to see.
+        let request = Request::Clear { outputs: outputs.clone(), after_ms: 4000 };
+        client.request(request).map_err(sentence)?;
         if !copies.is_empty() {
             let mut screen = screens[screens.len() - 1].clone();
             screen.output.clone_from(&largest.id);

@@ -783,6 +783,48 @@ fn a_playlist_of_several() {
     window.harness.run_steps(2);
     assert_eq!(playlists(&window)[0].items.len(), 2);
 
+    // From the page of the playlist itself.
+    window.click("Add wallpapers…");
+    window.wait_for("Pick wallpapers for Evening");
+    window.click("Forest");
+    window.wait_for("1 for Evening");
+    // It is still picking, wherever the wallpapers are.
+    window.click("Videos");
+    window.harness.run_steps(2);
+    assert!(window.has("1 for Evening"));
+    window.click("Add");
+    window.wait_for("Change every");
+    window.harness.run_steps(3);
+    let names = |window: &Window| -> Vec<String> {
+        let items = playlists(window)[0].items.clone();
+        items.iter().map(|i| Path::new(i).file_stem().unwrap().to_str().unwrap().into()).collect()
+    };
+    let before = names(&window);
+    assert_eq!((before.len(), before[2].as_str()), (3, "Forest"));
+
+    // The last one becomes the first.
+    window.click("In order");
+    window.wait_for("Drag them to change the order.");
+    let place = |window: &Window, name: &str| {
+        window.harness.query_all_by_label(name).last().unwrap().rect().center()
+    };
+    let (from, to) = (place(&window, "Forest"), place(&window, &before[0]) - vec2(30.0, 0.0));
+    window.harness.drag_at(from);
+    window.harness.run_steps(2);
+    window.harness.hover_at(from.lerp(to, 0.5));
+    window.harness.run_steps(2);
+    window.harness.hover_at(to);
+    window.harness.run_steps(2);
+    window.harness.drop_at(to);
+    window.harness.run_steps(3);
+    assert_eq!(names(&window), ["Forest", &before[0], &before[1]]);
+    // Pressing the button is not the beginning of a drag.
+    window.harness.hover_at(place(&window, "Forest"));
+    window.harness.run_steps(3);
+    window.click("Remove from this playlist");
+    window.harness.run_steps(2);
+    assert_eq!(names(&window), before[..2]);
+
     // Two with the same name could not be told apart.
     window.click("New playlist");
     window.harness.run_steps(3);
