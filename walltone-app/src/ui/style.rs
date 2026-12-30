@@ -647,10 +647,15 @@ pub fn card<R>(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui) -> R) ->
         .inner
 }
 
+/// How much of a [`row`] is for the label.
+pub fn label_width(ui: &Ui) -> f32 {
+    (ui.available_width() * 0.34).clamp(84.0, 220.0)
+}
+
 /// A label on the left and its control on the right.
 pub fn row<R>(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let width = (ui.available_width() * 0.34).clamp(84.0, 220.0);
+        let width = label_width(ui);
         let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
         let color = palette(ui).weak;
         let galley = short_text(ui, label, font(14.0), color, width);

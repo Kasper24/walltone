@@ -2,6 +2,7 @@
 //! `linux-wallpaperengine` can show.
 
 use crate::library::{Kind, Wallpaper};
+use crate::options::{for_engine, Changes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -68,6 +69,8 @@ pub struct Screen {
     /// The engine has a default of its own.
     pub scaling: Option<Scaling>,
     pub options: Options,
+    /// What only this scene has.
+    pub own: Changes,
 }
 
 /// The scenes among the remembered wallpapers, except on the outputs in
@@ -91,6 +94,8 @@ pub fn remembered(last: &Map<String, Value>, without: &[String]) -> Vec<Screen> 
                 project,
                 scaling: scaling.filter(|name| *name != "default").and_then(Scaling::parse),
                 options: serde_json::from_value(saved["wallpaperEngineOptions"].clone())
+                    .unwrap_or_default(),
+                own: serde_json::from_value(saved["wallpaperEngineProperties"].clone())
                     .unwrap_or_default(),
             })
         })
@@ -118,7 +123,7 @@ fn arguments(screens: &[&Screen], assets: &Path) -> Vec<String> {
         }
     }
     arguments.extend(["--assets-dir".into(), assets.to_string_lossy().into_owned()]);
-    let Some(options) = screens.first().map(|screen| &screen.options) else { return arguments };
+    let Some(Screen { options, own, .. }) = screens.first() else { return arguments };
     if options.silent {
         arguments.push("--silent".into());
     } else {
@@ -136,7 +141,19 @@ fn arguments(screens: &[&Screen], assets: &Path) -> Vec<String> {
             arguments.push(name.into());
         }
     }
+    // Names come from the wallpaper, and must not turn into something else.
+    let usable = |name: &str| !name.starts_with('-') && !name.contains(['=', '\0']);
+    for (name, value) in own.iter().filter(|(name, value)| usable(name) && !value.contains('\0')) {
+        arguments.extend(["--set-property".into(), format!("{name}={value}")]);
+    }
     arguments
+}
+
+/// Whether one process can show both. It has the same options for all outputs,
+/// and other scenes can have some with the same name.
+fn go_together(a: &Screen, b: &Screen) -> bool {
+    let own = a.own == b.own && (a.own.is_empty() || a.project == b.project);
+    a.options == b.options && own
 }
 
 fn assets(folder: &str) -> Result<PathBuf, String> {
@@ -173,10 +190,14 @@ pub fn show(screens: &[Screen], assets_folder: &str) -> Result<(), String> {
         return Ok(());
     }
     let assets = assets(assets_folder)?;
-    // One process shows several outputs, but with the same options for all.
+    let prepared = |screen: &Screen| Screen {
+        own: for_engine(&screen.project, &screen.own),
+        ..screen.clone()
+    };
+    let screens: Vec<_> = screens.iter().map(prepared).collect();
     let mut groups: Vec<Vec<&Screen>> = Vec::new();
-    for screen in screens {
-        match groups.iter_mut().find(|group| group[0].options == screen.options) {
+    for screen in &screens {
+        match groups.iter_mut().find(|group| go_together(group[0], screen)) {
             Some(group) => group.push(screen),
             None => groups.push(vec![screen]),
         }
@@ -228,6 +249,7 @@ pub fn picture(
     let assets = assets(assets_folder)?;
     let _ = std::fs::remove_file(file);
     let mut screen = screen.clone();
+    screen.own = for_engine(&screen.project, &screen.own);
     screen.options.silent = true;
     screen.options.no_audio_processing = true;
     screen.options.no_fullscreen_pause = true;
@@ -345,7 +367,12 @@ mod tests {
                 "type": "wallpaper-engine", "id": id, "applyPath": root.join(id),
                 "monitors": [{ "id": "other", "scalingMethod": "fit" },
                              { "id": output, "scalingMethod": scaling }],
-                "wallpaperEngineOptions": { "volume": 30, "clamping": "repeat" }
+                "wallpaperEngineOptions": { "volume": 30, "clamping": "repeat" },
+                "wallpaperEngineProperties": if output == "DP-6" {
+                    json!({ "rain": "false", "text": "a = b", "--assets-dir": "/", "a=b": "c" })
+                } else {
+                    json!(null)
+                }
             })
         };
         let last = json!({
@@ -354,15 +381,22 @@ mod tests {
             "DP-3": saved("2", "DP-3", "fit"),
             "DP-4": { "type": "image", "applyPath": "/a.png" },
             "DP-5": saved("missing", "DP-5", "fit"),
+            "DP-6": saved("1", "DP-6", "fit"),
         });
         let last = last.as_object().unwrap();
-        let screens = remembered(last, &[]);
-        assert_eq!(screens.len(), 2);
+        let mut screens = remembered(last, &[]);
+        assert_eq!(screens.len(), 3);
+        let special = screens.pop().unwrap();
+        assert!(go_together(&screens[0], &screens[1]) && !go_together(&screens[0], &special));
+        let line = arguments(&[&special], Path::new("/assets"));
+        assert_eq!(line[line.len() - 5], "24");
+        let own = ["--set-property", "rain=false", "--set-property", "text=a = b"];
+        assert_eq!(line[line.len() - 4..], own);
         assert_eq!(screens[0].scaling, Some(Scaling::Stretch));
         assert_eq!(screens[1].scaling, None);
         assert_eq!(screens[0].options.volume, 30);
         assert_eq!(screens[0].options.fps, 24);
-        assert_eq!(remembered(last, &["DP-1".into()]).len(), 1);
+        assert_eq!(remembered(last, &["DP-1".into()]).len(), 2);
 
         let line = arguments(&screens.iter().collect::<Vec<_>>(), Path::new("/assets")).join(" ");
         let project = root.join("1");
@@ -396,6 +430,7 @@ mod tests {
             project,
             scaling: Some(Scaling::Fill),
             options: Options::default(),
+            own: Changes::new(),
         };
         let file = PathBuf::from(variable("PICTURE"));
         picture(&screen, (1600, 900), web, &variable("ASSETS"), &file).unwrap();

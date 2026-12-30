@@ -114,6 +114,19 @@ impl Wallpaper {
         })
     }
 
+    /// Drawn by Wallpaper Engine, and neither a video nor a web page.
+    pub fn is_scene(&self) -> bool {
+        self.project.as_ref().is_some_and(|project| project.kind == "scene")
+    }
+
+    /// What it is remembered by. Workshop items can come from several folders.
+    pub fn key(&self) -> String {
+        match self.kind {
+            Kind::Project => self.id.clone(),
+            _ => self.path.to_string_lossy().into_owned(),
+        }
+    }
+
     /// What our own daemon can show for this. Scenes and web pages need
     /// Wallpaper Engine.
     pub fn source(&self) -> Option<Source> {

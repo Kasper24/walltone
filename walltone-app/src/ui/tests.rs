@@ -8,6 +8,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use std::fs;
 use std::sync::Once;
+#[cfg(unix)]
+use walltone_protocol::{Effect, Scaling};
 
 /// Nothing here may touch the user's files, passwords or wallpaper.
 fn root() -> PathBuf {
@@ -522,4 +524,114 @@ fn logging_in_with_a_phone() {
     window.harness.state_mut().handle(late);
     window.harness.run_steps(3);
     assert!(!window.has("Cancel"));
+}
+
+#[cfg(unix)]
+#[test]
+fn options_of_a_scene() {
+    let mut window = Window::open("options", |settings, folder| {
+        let clock = r#""clock": { "type": "bool", "text": "Clock", "order": 1, "value": true }"#;
+        let size = r#""size": { "type": "slider", "text": "Clock size", "order": 2, "value": 1,
+                      "min": 0, "max": 3, "condition": "clock.value" },
+                      "color": { "type": "color", "text": "Color", "order": 3, "value": "1 1 1" },
+                      "name": { "type": "textinput", "text": "Name", "order": 4, "value": "Me" },
+                      "day": { "type": "combo", "text": "Which of the days it should be",
+                               "order": 5, "value": "2", "options": [
+                          { "label": "Monday", "value": "1" }, { "label": "Friday", "value": 2 }
+                      ] }"#;
+        for (name, kind, properties) in [
+            ("City", "scene", format!("{clock}, {size}")),
+            ("Forest", "scene", r#""schemecolor": { "type": "color", "value": "0 0 0" }"#.into()),
+            ("Page", "web", clock.into()),
+        ] {
+            let project = folder.join("projects").join(name);
+            fs::create_dir_all(&project).unwrap();
+            image::RgbImage::new(16, 9).save(project.join("preview.png")).unwrap();
+            let text = format!(
+                r#"{{ "title": "{name}", "type": "{kind}", "file": "x", "preview": "preview.png",
+                      "general": {{ "properties": {{ {properties} }} }} }}"#
+            );
+            fs::write(project.join("project.json"), text).unwrap();
+        }
+        let projects = folder.join("projects").to_str().unwrap().to_string();
+        settings.wallpaper_sources.wallpaper_engine_folders = vec![projects];
+        // Set up before, and left alone here.
+        let look = crate::apply::Look { speed: 2.0, ..Default::default() };
+        settings.desktop.looks.insert("Page".into(), look);
+    });
+    window.harness.state_mut().page = Page::Library(Kind::Project);
+    window.click("City");
+    window.click("Options");
+    window.wait_for("Clock size");
+    for label in ["Color", "Name", "Which of the days it should be"] {
+        assert!(window.has(label), "{label}");
+    }
+    window.click("Clock");
+    assert!(!window.has("Clock size"));
+    window.harness.state_mut().look.engine.volume = 30;
+    window.harness.run_steps(3);
+    let looks = window.saved()["desktop"]["looks"].clone();
+    assert_eq!(looks["City"]["own"], serde_json::json!({ "clock": "false" }));
+    assert_eq!(looks["City"]["engine"]["volume"], 30);
+
+    // Others have their own options, or none that do something.
+    for (name, volume, speed) in [("Forest", 30, 1.0), ("Page", 100, 2.0)] {
+        window.harness.key_press(Key::ArrowRight);
+        window.harness.run_steps(3);
+        window.wait_for("Screen");
+        let state = window.harness.state();
+        assert_eq!(state.selection.as_ref().unwrap().name(), name);
+        assert!(state.look.own.is_empty() && !state.has_options(false));
+        assert_eq!((state.look.engine.volume, state.look.speed), (volume, speed), "{name}");
+        assert!(!window.has("Options"));
+    }
+    assert!(window.saved()["desktop"]["looks"]["Forest"].is_null());
+
+    // What is on its way to the screen is not the one that is open.
+    let project = root().join("options/projects/City");
+    let city = Wallpaper::from_project(&project).unwrap();
+    let look = window.harness.state_mut().look_to_show(&city);
+    assert_eq!((look.own.len(), look.engine.volume), (1, 30));
+
+    window.harness.key_press(Key::ArrowLeft);
+    window.harness.run_steps(3);
+    window.harness.key_press(Key::ArrowLeft);
+    window.harness.run_steps(3);
+    window.click("Options");
+    // The page is not left for the next one.
+    window.harness.key_press(Key::Escape);
+    window.wait("it to close", |harness| harness.state().selection.is_none());
+    window.click("City");
+    window.click("Reset these options");
+    window.wait_for("Clock size");
+    window.harness.run_steps(2);
+    assert_eq!(window.saved()["desktop"]["looks"]["City"]["own"], serde_json::json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn colors_can_be_typed() {
+    let mut window = Window::open("colors", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.click("Ocean");
+    let tint = Effect::Tint { color: "#4060a0".into(), amount: 0.5 };
+    window.harness.state_mut().look.effects = vec![tint];
+    window.harness.state_mut().look.scaling = Scaling::Fit;
+    window.click("Screen");
+    window.wait_for("Background");
+    window.click("Effects");
+    window.wait_for("Tint color");
+    let field = |harness: &Harness<'static, App>, text: &str| {
+        harness.query_all_by_value(text).next().map(|node| node.focus()).is_some()
+    };
+    assert!(field(&window.harness, "#4060a0"));
+    window.harness.run_steps(2);
+    window.harness.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    window.harness.event(egui::Event::Text("#ff0".into()));
+    window.harness.run_steps(2);
+    window.harness.event(egui::Event::Text("011".into()));
+    window.harness.run_steps(2);
+    let expected = Effect::Tint { color: "#ff0011".into(), amount: 0.5 };
+    assert_eq!(window.harness.state().look.effects, [expected]);
 }

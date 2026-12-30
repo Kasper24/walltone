@@ -10,6 +10,7 @@ mod engine;
 mod events;
 mod keys;
 mod library;
+mod options;
 mod paths;
 mod service;
 mod settings;

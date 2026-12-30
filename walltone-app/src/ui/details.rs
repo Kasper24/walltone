@@ -93,7 +93,8 @@ impl App {
     pub fn show_local(&mut self, wallpaper: Wallpaper) {
         self.showing = true;
         self.settings.desktop.transition = self.look.transition.clone();
-        let (look, settings) = (self.look.clone(), self.settings.clone());
+        let look = self.look_to_show(&wallpaper);
+        let settings = self.settings.clone();
         self.jobs.run(move |_| Event::Shown(crate::apply::show(&wallpaper, &look, &settings)));
     }
 
@@ -547,8 +548,10 @@ pub fn color_field(ui: &mut Ui, id: &str, hex: &mut String) {
             *hex = color.hex();
         }
     }
+    // Asking for it inside would wait forever.
+    let is_typing = response.has_focus();
     ui.data_mut(|data| {
-        if response.has_focus() {
+        if is_typing {
             data.insert_temp(id, text);
         } else {
             data.remove::<String>(id);

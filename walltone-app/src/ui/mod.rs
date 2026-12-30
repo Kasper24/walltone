@@ -11,11 +11,12 @@ mod icons;
 mod library;
 mod login;
 mod movie;
+mod options;
 mod pictures;
 mod settings;
 mod slider;
 mod slideshow;
-mod style;
+pub mod style;
 mod transitions;
 pub mod viewer;
 
@@ -107,6 +108,8 @@ pub struct App {
     selection: Option<Selection>,
     viewer: Viewer,
     look: Look,
+    looks: options::Looks,
+    options: options::Options,
     showing: bool,
     /// When that has worked the last time.
     shown: Option<Instant>,
@@ -177,6 +180,8 @@ impl App {
             selection: None,
             viewer: Viewer::default(),
             look,
+            looks: options::Looks::default(),
+            options: options::Options::default(),
             showing: false,
             shown: None,
             theme: ThemeState::default(),
@@ -241,6 +246,7 @@ impl App {
                 }
             }
             Event::Themed(key, theme) => self.themed(&key, theme),
+            Event::Options(folder, choices) => self.received_options(folder, choices),
             Event::Rendered(ask, picture) => self.rendered(ask, picture),
             Event::Mixed(key, mixer) => self.mixed(&key, mixer),
             Event::ThemeWritten(result) => {
@@ -454,6 +460,7 @@ impl App {
         self.show_viewer(context);
         self.login_dialog(context);
         self.show_toasts(context);
+        self.remember_look();
 
         self.pictures.end();
         // Not in the middle of typing or dragging.
@@ -480,6 +487,7 @@ impl App {
         // It has nowhere to fly back to.
         self.selection = None;
         self.viewer = Viewer::default();
+        self.recall_look();
     }
 
     /// The chosen page, which comes up from below a little.

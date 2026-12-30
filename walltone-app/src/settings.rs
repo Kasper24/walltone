@@ -3,8 +3,10 @@
 //! Only what was changed here is written back, onto whatever the file holds at
 //! that moment. Anything this program does not know about stays as it was.
 
+use crate::apply::Look;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use walltone_protocol::Transition;
@@ -132,6 +134,8 @@ pub struct Desktop {
     pub transition: Transition,
     pub thumbnail_size: ThumbnailSize,
     pub arrangement: Arrangement,
+    /// How single wallpapers were set up, by [`crate::library::Wallpaper::key`].
+    pub looks: BTreeMap<String, Look>,
 }
 
 /// How a page full of wallpapers looks.
@@ -219,7 +223,7 @@ fn typed(raw: Value, path: &Path) -> Result<Settings, String> {
 }
 
 /// Applies the difference between `old` and `new` to `target`.
-fn carry_over(target: &mut Value, old: &Value, new: &Value) {
+pub fn carry_over(target: &mut Value, old: &Value, new: &Value) {
     if old == new {
         return;
     }

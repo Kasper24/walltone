@@ -49,6 +49,7 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
   - Search the Steam Workshop without an API key or an account
   - Previews move when you point at them, and everything you already have is marked
   - What you subscribe to in Steam shows up in the library by itself
+  - Change what the creator of a scene lets you change, such as its colors, clock, rain or music
   - Download wallpapers without any other program: log in once by scanning a code with the Steam app on your phone
 
 - **Multi-Monitor Support:**
@@ -58,6 +59,7 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
 - **Dynamic Controls:**
   - Video: mute, scaling, etc.
   - Wallpaper Engine: volume, FPS, audio, parallax, fullscreen pause, texture clamping
+  - Remembered for each wallpaper
 
 - **Advanced Organization:**
   - Tag-based filtering, search, and sorting
@@ -183,6 +185,7 @@ Your daily workflow is a simple three-step process:
     - **Click** any wallpaper to open it.
     - **Assign** the wallpaper to specific monitors and adjust scaling options.
     - **Tweak** dynamic controls like volume or FPS for video and Wallpaper Engine content.
+    - **Switch** to `Options` for what only this scene has. Web pages have no such options, because `linux-wallpaperengine` can't pass them on.
 
 3. **Apply and Generate a Theme**:
     - **Apply** the wallpaper to your selected displays.

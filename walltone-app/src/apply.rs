@@ -3,9 +3,11 @@
 
 use crate::engine;
 use crate::library::{Kind, Wallpaper};
+use crate::options::Changes;
 use crate::settings::{Settings, Template};
 use crate::theme::{template, Theme};
 use crate::thumbnails::hide_window;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::Read;
@@ -17,18 +19,24 @@ use walltone_protocol::{
     Client, Effect, Output, Preview, Request, Scaling, Scene, Target, Transition,
 };
 
-/// How a wallpaper should look.
-#[derive(Debug, Clone, PartialEq)]
+/// How a wallpaper should look. What belongs to the wallpaper itself is
+/// remembered for each of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Look {
     /// The ids of outputs. Empty means all.
+    #[serde(skip)]
     pub outputs: Vec<String>,
-    pub scaling: Scaling,
+    #[serde(skip)]
     pub transition: Transition,
+    pub scaling: Scaling,
     pub effects: Vec<Effect>,
     pub background: String,
     pub mute: bool,
     pub speed: f32,
     pub engine: engine::Options,
+    /// What can only be changed about this one.
+    pub own: Changes,
 }
 
 impl Default for Look {
@@ -42,6 +50,7 @@ impl Default for Look {
             mute: false,
             speed: 1.0,
             engine: engine::Options::default(),
+            own: Changes::new(),
         }
     }
 }
@@ -95,11 +104,13 @@ pub fn show(
             project: wallpaper.path.clone(),
             scaling: Some(look.scaling),
             options: look.engine.clone(),
+            own: look.own.clone(),
         }));
         engine::show(&screens, assets)?;
         // Otherwise it would come back the next time the daemon starts.
         client.request(Request::Clear { outputs: outputs.clone() }).map_err(sentence)?;
         extra.insert("wallpaperEngineOptions".into(), to_json(&look.engine));
+        extra.insert("wallpaperEngineProperties".into(), to_json(&look.own));
         if !copies.is_empty() {
             let mut screen = screens[screens.len() - 1].clone();
             screen.output.clone_from(&largest.id);

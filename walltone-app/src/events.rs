@@ -2,6 +2,7 @@
 
 use crate::api::{self, Provider};
 use crate::library::{Found, Kind};
+use crate::options::Choice;
 use crate::steam::login::{Account, Step};
 use crate::theme::Theme;
 use crate::ui::viewer::{Ask, Mixer, Rendered};
@@ -17,6 +18,8 @@ pub enum Event {
     /// Answers to anything but the latest search are out of date.
     Searched(Provider, u64, Result<api::Page, String>),
     Themed(String, Result<Theme, String>),
+    /// What can be changed about the scene in a folder.
+    Options(PathBuf, Vec<Choice>),
     /// A large version for the viewer.
     Rendered(Ask, Result<Rendered, String>),
     /// What transitions are shown with.

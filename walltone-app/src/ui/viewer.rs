@@ -48,6 +48,8 @@ enum Tab {
     Screen,
     Motion,
     Effects,
+    /// What only this wallpaper has.
+    Options,
 }
 
 #[derive(Default)]
@@ -181,6 +183,7 @@ impl App {
         if t <= 0.0 && !open {
             if self.selection.take().is_some() {
                 self.viewer = Viewer { tab: self.viewer.tab, ..Viewer::default() };
+                self.recall_look();
             }
             return;
         }
@@ -188,7 +191,9 @@ impl App {
             self.viewer_keys(context);
         }
         let Some(selection) = self.selection.clone() else { return };
+        self.recall_look();
         self.need_theme(&selection);
+        self.need_options(&selection);
 
         let screen = context.content_rect();
         let area = egui::Area::new(id)
@@ -692,6 +697,9 @@ impl App {
         if !is_scene {
             tabs.extend([(Tab::Motion, "", "Motion"), (Tab::Effects, "", "Effects")]);
         }
+        if self.has_options(self.viewer.tab == Tab::Options) {
+            tabs.push((Tab::Options, "", "Options"));
+        }
         if !tabs.iter().any(|(tab, ..)| *tab == self.viewer.tab) {
             self.viewer.tab = tabs[0].0;
         }
@@ -718,6 +726,7 @@ impl App {
                     Tab::Colors => self.colors(ui, selection),
                     Tab::Screen => self.screen(ui, selection),
                     Tab::Motion => self.motion(ui, selection),
+                    Tab::Options => self.option_controls(ui),
                     Tab::Effects => {
                         details::effect_controls(ui, &mut self.look.effects);
                         if self.status.is_none() && !self.look.effects.is_empty() {
