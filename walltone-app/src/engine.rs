@@ -152,7 +152,8 @@ fn assets(folder: &str) -> Result<PathBuf, String> {
 
 fn missing(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        return "linux-wallpaperengine is needed for this kind of wallpaper, but is not installed."
+        return "This kind of wallpaper needs linux-wallpaperengine, which is not installed or not \
+                in the PATH of Walltone."
             .into();
     }
     format!("Could not start linux-wallpaperengine: {error}")
@@ -211,22 +212,45 @@ fn wait(child: &mut Child, time: Duration) -> Option<std::process::ExitStatus> {
     }
 }
 
-/// Renders a scene to a PNG, which briefly opens a window.
-pub fn preview(project: &Path, assets_folder: &str, file: &Path) -> Result<(), String> {
+/// Takes a picture of a wallpaper and saves it as a PNG, without showing it.
+///
+/// The copy that is on the screen can not do that: it would have all outputs
+/// next to each other, and no web page loads in time.
+#[cfg(target_os = "linux")]
+pub fn picture(
+    screen: &Screen,
+    size: (u32, u32),
+    web: bool,
+    assets_folder: &str,
+    file: &Path,
+) -> Result<(), String> {
+    const FAILED: &str = "linux-wallpaperengine could not take a picture of the wallpaper.";
     let assets = assets(assets_folder)?;
     let _ = std::fs::remove_file(file);
-    let mut child = Command::new(binary())
-        .args(["--silent", "--fps", "1", "--assets-dir"])
-        .arg(assets)
-        .args(["--window", "0x0x1280x720", "--screenshot"])
+    let mut screen = screen.clone();
+    screen.options.silent = true;
+    screen.options.no_audio_processing = true;
+    screen.options.no_fullscreen_pause = true;
+    // It is always the fifth frame, so this decides how much time there is for
+    // things to load and to fade in.
+    screen.options.fps = if web { 2 } else { 5 };
+    let mut command = Command::new(binary());
+    // On X11 it draws straight to the background, whatever is above that.
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
+    let stage = wayland.then(|| crate::stage::Stage::new(size.0, size.1)).transpose()?;
+    if let Some(stage) = &stage {
+        command.env("WAYLAND_DISPLAY", stage.socket()).env("XDG_SESSION_TYPE", "wayland");
+        screen.output = crate::stage::OUTPUT.into();
+    }
+    let mut child = command
+        .args(arguments(&[&screen], &assets))
+        .arg("--screenshot")
         .arg(file)
-        .arg(project)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| missing(&e))?;
-    // Some versions quit after the picture was taken and others go on forever.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut last_size = 0;
     loop {
@@ -239,11 +263,18 @@ pub fn preview(project: &Path, assets_folder: &str, file: &Path) -> Result<(), S
     }
     let _ = child.kill();
     let _ = child.wait();
-    if std::fs::metadata(file).is_ok_and(|metadata| metadata.len() > 0) {
-        Ok(())
-    } else {
-        Err("linux-wallpaperengine could not take a picture of the scene.".into())
+    let picture = image::open(file).map_err(|_| FAILED)?.into_rgb8();
+    // Nothing but one colour means that it was too early.
+    let first = picture.pixels().next().ok_or(FAILED)?;
+    if picture.pixels().all(|pixel| pixel == first) {
+        return Err(FAILED.into());
     }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn picture(_: &Screen, _: (u32, u32), _: bool, _: &str, _: &Path) -> Result<(), String> {
+    Err("Scenes and web pages from Wallpaper Engine can only be drawn on Linux.".into())
 }
 
 /// Whether scenes are being shown.
@@ -349,5 +380,25 @@ mod tests {
         let line = arguments(&[&muted], Path::new("/assets"));
         assert!(line.contains(&"--silent".into()) && !line.contains(&"--volume".into()));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `WALLTONE_TEST_PROJECT` and `WALLTONE_TEST_ASSETS` are folders, and
+    /// `WALLTONE_TEST_PICTURE` is where to put it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs linux-wallpaperengine and a wallpaper"]
+    fn takes_a_picture_without_showing_it() {
+        let variable = |name: &str| std::env::var(format!("WALLTONE_TEST_{name}")).unwrap();
+        let project = PathBuf::from(variable("PROJECT"));
+        let web = Wallpaper::from_project(&project).unwrap().project.unwrap().kind == "web";
+        let screen = Screen {
+            output: String::new(),
+            project,
+            scaling: Some(Scaling::Fill),
+            options: Options::default(),
+        };
+        let file = PathBuf::from(variable("PICTURE"));
+        picture(&screen, (1600, 900), web, &variable("ASSETS"), &file).unwrap();
+        assert_eq!(image::image_dimensions(&file).unwrap(), (1600, 900));
     }
 }

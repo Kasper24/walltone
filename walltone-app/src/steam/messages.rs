@@ -14,6 +14,9 @@ pub mod kind {
     pub const LOGGED_ON: u32 = 751;
     pub const LOGGED_OFF: u32 = 757;
     pub const LOG_ON: u32 = 5514;
+    /// For the key that the files of an app are encrypted with.
+    pub const GET_KEY: u32 = 5438;
+    pub const KEY: u32 = 5439;
     pub const HELLO: u32 = 9805;
 }
 
@@ -245,4 +248,133 @@ pub struct Votes {
     pub up: u32,
     #[prost(uint32, tag = "3")]
     pub down: u32,
+}
+
+// ---- downloading --------------------------------------------------------
+
+/// `PublishedFile.GetDetails`
+#[derive(Clone, PartialEq, Message)]
+pub struct GetDetails {
+    #[prost(fixed64, repeated, packed = "false", tag = "1")]
+    pub ids: Vec<u64>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Details {
+    #[prost(message, repeated, tag = "1")]
+    pub files: Vec<Published>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Published {
+    #[prost(uint32, tag = "1")]
+    pub result: u32,
+    #[prost(uint32, tag = "5")]
+    pub app: u32,
+    /// Names the list of its files.
+    #[prost(fixed64, tag = "14")]
+    pub manifest: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct GetKey {
+    #[prost(uint32, tag = "1")]
+    pub depot: u32,
+    #[prost(uint32, tag = "2")]
+    pub app: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct DepotKey {
+    #[prost(int32, optional, tag = "1")]
+    pub result: Option<i32>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub key: Vec<u8>,
+}
+
+/// `ContentServerDirectory.GetManifestRequestCode`
+#[derive(Clone, PartialEq, Message)]
+pub struct GetManifestCode {
+    #[prost(uint32, tag = "1")]
+    pub app: u32,
+    #[prost(uint32, tag = "2")]
+    pub depot: u32,
+    #[prost(uint64, tag = "3")]
+    pub manifest: u64,
+    #[prost(string, tag = "4")]
+    pub branch: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct ManifestCode {
+    #[prost(uint64, tag = "1")]
+    pub code: u64,
+}
+
+/// `ContentServerDirectory.GetServersForSteamPipe`
+#[derive(Clone, PartialEq, Message)]
+pub struct GetServers {
+    #[prost(uint32, tag = "2")]
+    pub most: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Servers {
+    #[prost(message, repeated, tag = "1")]
+    pub servers: Vec<Server>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Server {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(bool, tag = "7")]
+    pub only_china: bool,
+    #[prost(string, tag = "8")]
+    pub host: String,
+    #[prost(string, tag = "9")]
+    pub name: String,
+    #[prost(string, tag = "12")]
+    pub https: String,
+    /// Empty if it has everything.
+    #[prost(uint32, repeated, packed = "false", tag = "13")]
+    pub apps: Vec<u32>,
+}
+
+/// The main part of a manifest.
+#[derive(Clone, PartialEq, Message)]
+pub struct Listing {
+    #[prost(message, repeated, tag = "1")]
+    pub files: Vec<Listed>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Listed {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(uint64, tag = "2")]
+    pub size: u64,
+    #[prost(uint32, tag = "3")]
+    pub flags: u32,
+    #[prost(message, repeated, tag = "6")]
+    pub chunks: Vec<Chunk>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct Chunk {
+    /// Of what is in it, which is its name as well.
+    #[prost(bytes = "vec", tag = "1")]
+    pub sha: Vec<u8>,
+    #[prost(uint64, tag = "3")]
+    pub offset: u64,
+    #[prost(uint32, tag = "4")]
+    pub size: u32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct ListingFacts {
+    #[prost(uint64, tag = "2")]
+    pub manifest: u64,
+    #[prost(bool, tag = "4")]
+    pub encrypted: bool,
 }

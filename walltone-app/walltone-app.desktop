@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Walltone (native)
+Name=Walltone
 Comment=Wallpaper and theme manager
 Exec=walltone-app
 Icon=walltone

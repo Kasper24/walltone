@@ -18,18 +18,14 @@ fn root() -> PathBuf {
         let runtime = root.join("walltone-runtime");
         // thumbnail FROM TO --width 640
         fs::write(&runtime, "#!/bin/sh\n[ \"$1\" = thumbnail ] && cp \"$2\" \"$3\"\n").unwrap();
-        // Does not remember anybody.
-        let steamcmd = root.join("steamcmd");
-        fs::write(&steamcmd, "#!/bin/sh\necho 'FAILED (No cached credentials)'\nexit 5\n").unwrap();
         #[cfg(unix)]
-        for program in [&runtime, &steamcmd] {
+        {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
         }
         for (name, value) in [
             ("WALLTONE_RUNTIME_BIN", runtime),
             ("WALLTONE_ENGINE_BIN", root.join("no-engine")),
-            ("WALLTONE_STEAMCMD_BIN", steamcmd),
             ("XDG_DATA_HOME", root.join("data")),
             ("HOME", root.join("home")),
             ("WALLTONE_SOCKET", root.join("no-daemon")),
@@ -86,6 +82,8 @@ impl Window {
 
     fn click(&mut self, label: &str) {
         self.wait_for(label);
+        // Windows and menus find their place in the first frame, which nobody gets to see.
+        self.harness.step();
         self.harness.query_all_by_label(label).next().unwrap().click();
         self.harness.step();
         self.harness.step();
@@ -258,7 +256,7 @@ fn the_header_fits() {
                 assert!(left.right() <= right.left(), "{provider:?} at {width}: {row:?}");
             }
             assert!(row.last().unwrap().right() <= width - MARGIN + 1.0);
-            let tabs = ["Wallhaven", "Unsplash", "Pexels", "Pixabay", "Steam Workshop"];
+            let tabs = ["Wallhaven", "Unsplash", "Pexels", "Pixabay", "Wallpaper Engine"];
             for (above, tab) in std::iter::repeat(rect("Library")).zip(tabs.map(rect)) {
                 assert!(above.bottom() <= tab.top() && tab.bottom() <= text.top());
                 assert!(tab.right() <= width - MARGIN, "{tab:?} at {width}");
@@ -372,8 +370,11 @@ fn kinds_of_workshop_wallpapers() {
     // Genres are in the menu, which does not have to be closed to see what they find.
     assert!(!window.has("Landscape"));
     window.click(&format!("{} Filters", icons::SLIDERS_HORIZONTAL));
+    let since = Instant::now();
     window.click("Landscape");
-    assert_eq!(one(&window.harness, "genre"), None, "somebody may want to choose more");
+    // Somebody may want to choose more, but not if this computer is slow.
+    let soon = one(&window.harness, "genre").is_none();
+    assert!(soon || since.elapsed() >= discover::PAUSE);
     window.wait("the search", |harness| one(harness, "genre").as_deref() == Some("Landscape"));
     assert!(window.has("Landscape"));
     assert_eq!(one(&window.harness, "type").as_deref(), Some("Scene"));
@@ -389,6 +390,8 @@ fn kinds_of_workshop_wallpapers() {
 
     // What is on can be taken off again without the menu.
     window.click("Scene");
+    // It moves a bit when the number of results arrives.
+    window.wait("the answer", |h| !h.state().searches[&Provider::Workshop].is_loading());
     window.click("Remove Landscape");
     assert_eq!(one(&window.harness, "genre"), None);
     assert_eq!(one(&window.harness, "type").as_deref(), Some("Scene"));
@@ -437,7 +440,7 @@ fn workshop_downloads() {
     // It is here already, so nobody has to log in for it.
     window.harness.state_mut().download(&item("42", "Old"), Then::Nothing);
     window.wait_for("It is in your library already.");
-    assert!(window.harness.state().steam.is_none());
+    assert!(window.harness.state().scan.is_none());
 
     window.click("Rain");
     window.wait_for("It rains.");
@@ -447,14 +450,24 @@ fn workshop_downloads() {
     window.harness.run_steps(2);
     assert!(!window.has("Log in to Steam"));
 
-    // Steam has forgotten an account that worked before.
+    // It goes on by itself after logging in, but nobody can be reached from here.
+    window.click("Download");
+    window.wait_for("Open in Steam");
+    let account = crate::steam::login::Account { name: "me".into(), token: "t0ken".into() };
+    let logged_in = Event::LoggedIn(api::Stop::default(), Ok((account, None)));
+    window.harness.state_mut().handle(logged_in);
+    assert!(window.harness.state().downloads.contains_key("43"));
+    window.wait("the end", |harness| harness.state().downloads.is_empty());
+    window.wait("the reason", |h| h.query_by_label_contains("Could not reach Steam").is_some());
     let app = window.harness.state_mut();
-    app.settings.desktop.steam_account = "somebody".into();
+    assert!(app.scan.is_none() && app.account().is_some());
+
+    // Steam does not know the account any more.
     app.download(&item("43", "Rain"), Then::Nothing);
-    window.wait("another login", |harness| {
-        harness.query_by_label_contains("Steam needs the password").is_some()
-    });
-    assert_eq!(window.harness.state().login.username, "somebody");
+    let download = app.downloads.remove("43").unwrap();
+    app.downloaded(download, Err(api::Problem::Login("Who?".into())));
+    window.wait_for("Open in Steam");
+    assert_eq!(window.harness.state().account(), None);
     window.click("Cancel");
 
     // Leads to everything of that kind. The others are of no use.

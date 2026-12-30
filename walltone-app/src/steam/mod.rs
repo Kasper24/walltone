@@ -4,6 +4,7 @@
 //! Valve does not document any of this. The names of messages and their numbers
 //! are those of <https://github.com/SteamDatabase/Protobufs>.
 
+mod download;
 pub mod login;
 pub mod messages;
 
@@ -50,6 +51,17 @@ enum Failure {
     Lost(String),
     /// Steam has understood, but does not want to.
     Refused(String),
+    /// The login is not good any more.
+    LoggedOut,
+}
+
+impl From<Failure> for Problem {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::LoggedOut => Self::Login(failure.into_text()),
+            _ => Self::Other(failure.into_text()),
+        }
+    }
 }
 
 impl Failure {
@@ -61,6 +73,7 @@ impl Failure {
         match self {
             Self::Lost(error) => format!("Could not reach Steam: {error}"),
             Self::Refused(error) => error,
+            Self::LoggedOut => "Steam wants you to log in again.".into(),
         }
     }
 }
@@ -73,19 +86,25 @@ impl Steam {
         method: &str,
         request: &impl Message,
     ) -> Result<T, String> {
-        self.call_with(|| connect(http, None), method, request).map_err(Failure::into_text)
+        self.with(|| connect(http, None), |connection| connection.call(method, request))
+            .map_err(Failure::into_text)
     }
 
-    fn call_with<T: Message + Default>(
+    /// The next one makes a new connection.
+    pub fn leave(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Asks once more if a connection turns out to be of no use any more.
+    fn with<T>(
         &self,
         connect: impl Fn() -> Result<Connection, Failure>,
-        method: &str,
-        request: &impl Message,
+        ask: impl Fn(&mut Connection) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // Only comes back if it can be used again.
         if let Some(mut connection) = shared.take().filter(|c| c.used.elapsed() < FRESH) {
-            match connection.call(method, request) {
+            match ask(&mut connection) {
                 Err(Failure::Lost(_)) => {}
                 result => {
                     *shared = Some(connection);
@@ -94,7 +113,7 @@ impl Steam {
             }
         }
         let mut connection = connect()?;
-        let result = connection.call(method, request);
+        let result = ask(&mut connection);
         if !matches!(result, Err(Failure::Lost(_))) {
             *shared = Some(connection);
         }
@@ -104,10 +123,7 @@ impl Steam {
 
 /// Finds out whether Steam lets this account in.
 pub fn greet(http: &ureq::Agent, account: &Account) -> Result<(), Problem> {
-    let mut connection = connect(http, Some(account)).map_err(|failure| match failure {
-        Failure::Lost(_) => Problem::Other(failure.into_text()),
-        Failure::Refused(why) => Problem::Login(why),
-    })?;
+    let mut connection = connect(http, Some(account))?;
     let header = connection.header();
     let _ = connection.send(kind::LOG_OFF, &header, &());
     let _ = connection.socket.close(None);
@@ -207,7 +223,7 @@ impl Connection {
         match result {
             // A wrong token, or one that was revoked or has expired.
             Some(5 | 15 | 26 | 27 | 63 | 65 | 85) if account.is_some() => {
-                return Err(Failure::Refused("Steam wants you to log in again.".into()));
+                return Err(Failure::LoggedOut);
             }
             // One that is too busy says so here, but others are not.
             _ => check(result, "").map_err(|failure| Failure::Lost(failure.into_text()))?,
@@ -222,18 +238,28 @@ impl Connection {
         method: &str,
         request: &impl Message,
     ) -> Result<T, Failure> {
+        let answer = self.ask((kind::CALL, kind::ANSWER), method, request)?;
+        check(answer.header.result, &answer.header.error)?;
+        decode(&answer.body)
+    }
+
+    fn ask(
+        &mut self,
+        (question, answer): (u32, u32),
+        method: &str,
+        request: &impl Message,
+    ) -> Result<Received, Failure> {
         self.jobs += 1;
         let job = self.jobs;
         let header = Header { job, method: method.into(), realm: 1, ..self.header() };
-        self.send(kind::CALL, &header, request)?;
+        self.send(question, &header, request)?;
         let answer =
-            self.wait(|received| received.kind == kind::ANSWER && received.header.answers == job)?;
+            self.wait(|received| received.kind == answer && received.header.answers == job)?;
         self.used = Instant::now();
         // It is only there to say that nothing has happened.
         let alive = self.header();
         let _ = self.send(kind::HEARTBEAT, &alive, &());
-        check(answer.header.result, &answer.header.error)?;
-        decode(&answer.body)
+        Ok(answer)
     }
 
     fn header(&self) -> Header {
@@ -427,7 +453,7 @@ mod tests {
         };
         let request = QueryFiles { text: "rain".into(), ..QueryFiles::default() };
         steam
-            .call_with::<Files>(connect, "PublishedFile.QueryFiles#1", &request)
+            .with(connect, |c| c.call::<Files>("PublishedFile.QueryFiles#1", &request))
             .map(|files| files.total)
     }
 
@@ -462,10 +488,8 @@ mod tests {
 
     #[test]
     fn nobody_there() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        drop(listener);
-        let result = ask(&Steam::default(), &address, &AtomicUsize::new(0));
+        // Other tests never get this port.
+        let result = ask(&Steam::default(), "127.0.0.1:1", &AtomicUsize::new(0));
         assert!(result.unwrap_err().into_text().starts_with("Could not reach Steam: "));
     }
 
@@ -527,5 +551,40 @@ mod tests {
             assert!(page.items.iter().all(|item| item.tags.contains(&"Nature".into())));
             assert!(page.items.iter().filter(|i| i.facts.as_ref().unwrap().bytes > 0).count() > 50);
         }
+    }
+
+    /// Something for a game that lets guests do this.
+    #[test]
+    #[ignore = "downloads from the real Steam"]
+    fn really_download() {
+        let folder = std::env::temp_dir().join(format!("walltone-guest-{}", std::process::id()));
+        let http = ureq::Agent::new_with_defaults();
+        let mut shares = Vec::new();
+        let since = Instant::now();
+        let id = std::env::var("ITEM").map_or(104_691_717, |id| id.parse().unwrap());
+        let result = Steam::default().download(
+            &http,
+            None,
+            (4000, id),
+            &folder,
+            &crate::api::Stop::default(),
+            &mut |share| shares.push(share),
+        );
+        println!("{result:?} in {:?}, {} steps", since.elapsed(), shares.len());
+        for file in std::fs::read_dir(&folder).unwrap().flatten() {
+            println!("{:?} {}", file.file_name(), file.metadata().unwrap().len());
+        }
+        assert_eq!((result, shares.last()), (Ok(()), Some(&1.0)));
+        std::fs::remove_dir_all(&folder).unwrap();
+        // Nobody gives this one to guests.
+        let result = Steam::default().download(
+            &http,
+            None,
+            (431_960, 2_583_499_659),
+            &folder,
+            &crate::api::Stop::default(),
+            &mut |_| (),
+        );
+        assert!(matches!(result, Err(Problem::Other(why)) if why.contains("has to own")));
     }
 }

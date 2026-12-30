@@ -2,7 +2,7 @@
 //! meant to run on another thread.
 
 use crate::engine;
-use crate::library::Wallpaper;
+use crate::library::{Kind, Wallpaper};
 use crate::settings::{Settings, Template};
 use crate::theme::{template, Theme};
 use crate::thumbnails::hide_window;
@@ -57,13 +57,17 @@ pub fn show(
     let mut client = Client::connect_or_start().map_err(sentence)?;
     let all: Vec<Output> = client.query(Request::Outputs).map_err(sentence)?;
     let outputs: Vec<String> = if look.outputs.is_empty() {
-        all.into_iter().map(|output| output.id).collect()
+        all.iter().map(|output| output.id.clone()).collect()
     } else {
         look.outputs.clone()
     };
-    if outputs.is_empty() {
-        return Err("No screen was found.".into());
-    }
+    // The one that a picture should fit.
+    let area = |output: &Output| u64::from(output.pixel_width) * u64::from(output.pixel_height);
+    let largest = all.iter().max_by_key(|output| (outputs.contains(&output.id), area(output)));
+    let Some(largest) = largest else { return Err("No screen was found.".into()) };
+    let picture = std::env::temp_dir().join(format!("walltone-preview-{}.png", std::process::id()));
+    let copies = &settings.theme_output.wallpaper_copy_destinations;
+    let copies: Vec<_> = copies.iter().filter(|path| !path.trim().is_empty()).collect();
     let last = &settings.internal.last_wallpaper;
     let assets = &settings.wallpaper_sources.wallpaper_engine_assets_folder;
     let mut problems = Vec::new();
@@ -96,10 +100,44 @@ pub fn show(
         // Otherwise it would come back the next time the daemon starts.
         client.request(Request::Clear { outputs: outputs.clone() }).map_err(sentence)?;
         extra.insert("wallpaperEngineOptions".into(), to_json(&look.engine));
+        if !copies.is_empty() {
+            let mut screen = screens[screens.len() - 1].clone();
+            screen.output.clone_from(&largest.id);
+            let size = (largest.pixel_width, largest.pixel_height);
+            let web = wallpaper.project.as_ref().is_some_and(|project| project.kind == "web");
+            if let Err(error) = engine::picture(&screen, size, web, assets, &picture) {
+                // What there is may be blank.
+                let _ = fs::remove_file(&picture);
+                problems.push(match still(&wallpaper.preview, &picture) {
+                    Ok(()) => format!("{error} Its small preview was saved instead."),
+                    Err(_) => error,
+                });
+            }
+        }
     }
 
-    if let Err(error) = copy(wallpaper, look, settings, &mut client) {
-        problems.push(error);
+    if !copies.is_empty() {
+        let drawn = wallpaper.source().map_or(Ok(()), |source| {
+            // An image is worth keeping whole. The rest has no size of its own.
+            let image = wallpaper.kind == Kind::Image;
+            let own = if image { image_size(&wallpaper.path) } else { None };
+            let (width, height) = own.unwrap_or((largest.pixel_width, largest.pixel_height));
+            let request = Request::Preview(Preview {
+                source,
+                scaling: look.scaling,
+                effects: look.effects.clone(),
+                background: Some(look.background.clone()),
+                width,
+                height,
+                path: picture.to_string_lossy().into_owned(),
+            });
+            client.request(request).map(drop).map_err(sentence)
+        });
+        // What went wrong with a picture of a scene has been said already.
+        if drawn.is_err() || picture.exists() {
+            problems.extend(drawn.and_then(|()| copy(wallpaper, &picture, &copies)).err());
+        }
+        let _ = fs::remove_file(&picture);
     }
     let saved = wallpaper.to_saved(&outputs, look.scaling, extra);
     Ok((outputs.into_iter().map(|output| (output, saved.clone())).collect(), problems))
@@ -121,48 +159,50 @@ pub fn sentence(error: impl std::fmt::Display) -> String {
 }
 
 /// Puts a picture of the wallpaper everywhere the settings ask for one.
-fn copy(
-    wallpaper: &Wallpaper,
-    look: &Look,
-    settings: &Settings,
-    client: &mut Client,
-) -> Result<(), String> {
-    let destinations = &settings.theme_output.wallpaper_copy_destinations;
-    let destinations: Vec<_> = destinations.iter().filter(|path| !path.trim().is_empty()).collect();
-    if destinations.is_empty() {
-        return Ok(());
-    }
+fn copy(wallpaper: &Wallpaper, picture: &Path, destinations: &[&String]) -> Result<(), String> {
     let details = wallpaper.details();
     let context = template::context(&borrowed(&details), None);
-    let picture = std::env::temp_dir().join(format!("walltone-preview-{}.png", std::process::id()));
-    let result = match wallpaper.source() {
-        Some(source) => client
-            .request(Request::Preview(Preview {
-                source,
-                scaling: look.scaling,
-                effects: look.effects.clone(),
-                background: Some(look.background.clone()),
-                width: 1280,
-                height: 720,
-                path: picture.to_string_lossy().into_owned(),
-            }))
-            .map(drop)
-            .map_err(sentence),
-        None => engine::preview(
-            &wallpaper.path,
-            &settings.wallpaper_sources.wallpaper_engine_assets_folder,
-            &picture,
-        ),
-    };
-    let result = result.and_then(|()| {
-        destinations.iter().try_for_each(|destination| {
-            let path = crate::library::expand_home(&template::render(destination, &context)?);
-            with_folder(&path, || fs::copy(&picture, &path).map(drop))
-                .map_err(|e| format!("Could not copy the wallpaper to {}: {e}", path.display()))
-        })
-    });
-    let _ = fs::remove_file(&picture);
-    result
+    destinations.iter().try_for_each(|destination| {
+        let path = crate::library::expand_home(&template::render(destination, &context)?);
+        with_folder(&path, || fs::copy(picture, &path).map(drop))
+            .map_err(|e| format!("Could not copy the wallpaper to {}: {e}", path.display()))
+    })
+}
+
+/// How large an image is when it is the right way up. Huge ones get the size
+/// that fits into 8K.
+fn image_size(path: &Path) -> Option<(u32, u32)> {
+    use image::metadata::Orientation;
+    use image::ImageDecoder;
+    const LIMIT: u32 = 7680;
+    let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let (mut width, mut height) = decoder.dimensions();
+    if matches!(
+        decoder.orientation().ok()?,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    ) {
+        (width, height) = (height, width);
+    }
+    let longest = width.max(height);
+    if longest > LIMIT {
+        let scale = |side: u32| {
+            let side = u64::from(side) * u64::from(LIMIT) / u64::from(longest);
+            u32::try_from(side).unwrap_or(LIMIT).max(1)
+        };
+        (width, height) = (scale(width), scale(height));
+    }
+    Some((width, height))
+}
+
+/// Saves an image, or the start of an animation, as a PNG.
+fn still(from: &Path, to: &Path) -> Result<(), String> {
+    let reader = image::ImageReader::open(from).and_then(image::ImageReader::with_guessed_format);
+    let picture = reader.map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())?;
+    picture.save(to).map_err(|e| e.to_string())
 }
 
 fn with_folder(path: &Path, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
@@ -322,6 +362,27 @@ mod tests {
         assert_eq!(problems.len(), 2);
         assert!(problems[1].contains("oops (exit status: 3)"), "{problems:?}");
         assert_eq!(fs::read_to_string(root.join("log")).unwrap().lines().count(), 4);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pictures_keep_the_size_of_the_image() {
+        let root = std::env::temp_dir().join(format!("walltone-picture-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        // The endings are wrong on purpose. Steam has no names for previews.
+        for (width, height, size) in [(30, 20, (30, 20)), (9000, 3, (7680, 2))] {
+            let file = root.join("image");
+            image::RgbImage::new(width, height)
+                .save_with_format(&file, image::ImageFormat::Bmp)
+                .unwrap();
+            assert_eq!(image_size(&file), Some(size));
+        }
+        let animation = root.join("preview.jpg");
+        image::RgbaImage::new(8, 4).save_with_format(&animation, image::ImageFormat::Gif).unwrap();
+        still(&animation, &root.join("still.png")).unwrap();
+        assert_eq!(image::image_dimensions(root.join("still.png")).unwrap(), (8, 4));
+        assert_eq!(image_size(&root.join("nothing")), None);
+        assert!(still(&root.join("nothing"), &root.join("still.png")).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 

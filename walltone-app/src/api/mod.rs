@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use workshop::{download as download_workshop, filter_of, Facts, Login, APP_ID};
+pub use workshop::{download as download_workshop, filter_of, Facts, APP_ID};
 
 const USER_AGENT: &str = concat!("walltone/", env!("CARGO_PKG_VERSION"));
 
@@ -191,7 +191,7 @@ impl Provider {
             Self::Unsplash => "Unsplash",
             Self::PexelsImages | Self::PexelsVideos => "Pexels",
             Self::PixabayImages | Self::PixabayVideos => "Pixabay",
-            Self::Workshop => "Steam Workshop",
+            Self::Workshop => "Wallpaper Engine",
         }
     }
 
@@ -332,7 +332,10 @@ impl Provider {
 #[derive(Clone)]
 pub struct Http {
     agent: ureq::Agent,
+    /// As a guest, who may look around.
     steam: Steam,
+    /// As somebody with an account, who may download.
+    member: Steam,
 }
 
 impl Default for Http {
@@ -345,7 +348,7 @@ impl Default for Http {
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .build();
-        Self { agent: config.into(), steam: Steam::default() }
+        Self { agent: config.into(), steam: Steam::default(), member: Steam::default() }
     }
 }
 
@@ -357,6 +360,7 @@ impl Http {
         progress: &mut dyn FnMut(login::Step),
     ) -> Result<login::Account, Problem> {
         let account = login::log_in(&self.agent, stop, progress)?;
+        self.member.leave();
         // Steam may be out of reach for a moment, which says nothing about the login.
         match crate::steam::greet(&self.agent, &account) {
             Ok(()) | Err(Problem::Other(_)) => Ok(account),
@@ -365,6 +369,7 @@ impl Http {
     }
 
     pub fn log_out(&self, account: &login::Account) -> Result<(), String> {
+        self.member.leave();
         login::log_out(&self.agent, account)
     }
 

@@ -1,10 +1,11 @@
 //! What can be done with a wallpaper, and the controls for how it looks.
 
+use super::login::LOGIN;
 use super::pictures::Origin;
 use super::slider::Slider;
 use super::style::{self, choice, palette, row};
 use super::{icons, App, Selection};
-use crate::api::{self, Facts, Login, Problem, Stop};
+use crate::api::{self, Facts, Problem, Stop};
 use crate::engine::Clamping;
 use crate::events::Event;
 use crate::library::{Kind, Wallpaper};
@@ -37,16 +38,12 @@ pub struct Download {
     pub progress: Option<f32>,
     pub then: Then,
     pub stop: Stop,
-    /// The name on Steam that this uses, to remember if it works.
-    account: Option<String>,
 }
 
 /// A workshop item that waits for somebody to log in.
 pub struct SteamRequest {
     pub item: Arc<api::Item>,
     pub then: Then,
-    /// What Steam did not like the last time.
-    pub problem: Option<String>,
 }
 
 impl Selection {
@@ -117,16 +114,24 @@ impl App {
                     Then::Nothing => self.toast(false, "It is in your library already."),
                 };
             }
-            let account = &self.settings.desktop.steam_account;
-            if account.is_empty() {
-                self.steam = Some(SteamRequest { item: item.clone(), then, problem: None });
-                return;
+            let request = SteamRequest { item: item.clone(), then };
+            let account = self.account();
+            // Until the password store was asked, nobody knows.
+            let asked = self.keys.contains_key(LOGIN);
+            if asked && account.is_none() {
+                return self.log_in(Some(request));
             }
-            // Works without a password, as long as steamcmd remembers it.
-            let login = Login { username: account.clone(), ..Login::default() };
-            return self.download_from_steam(item, then, login);
+            let http = self.http.clone();
+            return self.start_download(item, then, move |item, stop, progress| {
+                let account = account.or_else(|| super::login::saved().filter(|_| !asked));
+                let account = account.ok_or_else(|| Problem::Login(String::new()))?;
+                let folder = crate::paths::downloads();
+                api::download_workshop(&http, &item.id, &account, &folder, stop, &mut |share| {
+                    progress(Some(share));
+                })
+            });
         }
-        self.start_download(item, then, None, {
+        self.start_download(item, then, {
             let http = self.http.clone();
             move |item, stop, progress| {
                 http.download(item, &crate::paths::downloads(), stop, |received, expected| {
@@ -136,27 +141,16 @@ impl App {
         });
     }
 
-    pub fn download_from_steam(&mut self, item: &Arc<api::Item>, then: Then, login: Login) {
-        let account = Some(login.username.trim().to_string());
-        self.start_download(item, then, account, move |item, stop, progress| {
-            let bytes = item.facts.as_ref().map_or(0, |facts| facts.bytes);
-            let folder = crate::paths::downloads();
-            api::download_workshop(&item.id, bytes, &login, &folder, stop, progress)
-        });
-    }
-
     fn start_download(
         &mut self,
         item: &Arc<api::Item>,
         then: Then,
-        account: Option<String>,
         work: impl FnOnce(&api::Item, &Stop, &mut dyn FnMut(Option<f32>)) -> Result<PathBuf, Problem>
             + Send
             + 'static,
     ) {
         let stop = Stop::default();
-        let download =
-            Download { item: item.clone(), progress: None, then, stop: stop.clone(), account };
+        let download = Download { item: item.clone(), progress: None, then, stop: stop.clone() };
         self.downloads.insert(item.id.clone(), download);
         let item = item.clone();
         self.jobs.run(move |jobs| {
@@ -173,20 +167,17 @@ impl App {
     }
 
     pub fn downloaded(&mut self, download: Download, result: Result<PathBuf, Problem>) {
-        let Download { item, then, account, .. } = download;
+        let Download { item, then, .. } = download;
         let path = match result {
             Ok(path) => path,
             Err(Problem::Stopped) => return,
             Err(Problem::Other(error)) => return self.toast(true, error),
-            Err(Problem::Login(problem)) => {
-                self.login.username = account.unwrap_or_default();
-                self.steam = Some(SteamRequest { item, then, problem: Some(problem) });
-                return;
+            Err(Problem::Login(_)) => {
+                // Nobody has logged in, or not for a long time.
+                self.keys.insert(LOGIN, Ok(None));
+                return self.log_in(Some(SteamRequest { item, then }));
             }
         };
-        if let Some(account) = account {
-            self.settings.desktop.steam_account = account;
-        }
         let from_workshop = item.kind == api::Kind::Workshop;
         if from_workshop {
             self.scan(Kind::Project);

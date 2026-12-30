@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long after the last change in the menu to search, while it stays open.
-const PAUSE: Duration = Duration::from_millis(600);
+pub const PAUSE: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 pub struct Search {
@@ -43,6 +43,11 @@ impl Search {
     #[cfg(all(test, unix))]
     pub fn chosen(&self) -> &Chosen {
         &self.chosen
+    }
+
+    #[cfg(test)]
+    pub fn is_loading(&self) -> bool {
+        self.loading
     }
 
     /// The filters of the last search.

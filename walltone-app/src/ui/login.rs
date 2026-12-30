@@ -1,5 +1,6 @@
 //! Logging in to Steam by scanning a code with a phone.
 
+use super::details::SteamRequest;
 use super::{icons, style, App};
 use crate::api::{Problem, Stop};
 use crate::events::Event;
@@ -16,6 +17,8 @@ const QUIET: usize = 4;
 pub struct Dialog {
     stop: Stop,
     view: View,
+    /// What to download afterwards.
+    request: Option<SteamRequest>,
 }
 
 enum View {
@@ -63,6 +66,11 @@ impl Code {
     }
 }
 
+/// Who has logged in before. Blocks.
+pub fn saved() -> Option<Account> {
+    serde_json::from_str(&crate::keys::get(LOGIN).ok()??).ok()
+}
+
 impl App {
     /// Who has logged in to Steam. The password store has to be asked before.
     pub fn account(&self) -> Option<Account> {
@@ -70,10 +78,11 @@ impl App {
         serde_json::from_str(saved).ok()
     }
 
-    pub fn log_in(&mut self) {
+    /// Shows a code, and starts the download once somebody has scanned it.
+    pub fn log_in(&mut self, request: Option<SteamRequest>) {
         self.close_login();
         let stop = Stop::default();
-        self.scan = Some(Dialog { stop: stop.clone(), view: View::Waiting });
+        self.scan = Some(Dialog { stop: stop.clone(), view: View::Waiting, request });
         let http = self.http.clone();
         self.jobs.run(move |jobs| {
             let result = http.log_in(&stop, &mut |step| {
@@ -87,10 +96,10 @@ impl App {
         });
     }
 
-    fn close_login(&mut self) {
-        if let Some(dialog) = self.scan.take() {
-            dialog.stop.set();
-        }
+    fn close_login(&mut self) -> Option<SteamRequest> {
+        let dialog = self.scan.take()?;
+        dialog.stop.set();
+        dialog.request
     }
 
     pub fn login_step(&mut self, stop: &Stop, step: Step) {
@@ -108,15 +117,16 @@ impl App {
     pub fn logged_in(&mut self, stop: &Stop, result: Result<(Account, Option<String>), Problem>) {
         match result {
             Ok((account, problem)) => {
-                if !stop.is_set() {
-                    self.close_login();
-                }
+                let request = if stop.is_set() { None } else { self.close_login() };
                 self.toast(false, format!("Logged in to Steam as {}.", account.name));
                 if let Some(problem) = problem {
                     let text = "You have to log in again after closing Walltone";
                     self.toast(true, format!("{text}. {problem}"));
                 }
                 self.keys.insert(LOGIN, Ok(serde_json::to_string(&account).ok()));
+                if let Some(SteamRequest { item, then }) = request {
+                    self.download(&item, then);
+                }
             }
             Err(Problem::Stopped) => {}
             Err(Problem::Login(problem) | Problem::Other(problem)) => {
@@ -170,7 +180,7 @@ impl App {
             }
         });
         if log_in {
-            self.log_in();
+            self.log_in(None);
         }
         if log_out {
             self.log_out();
@@ -179,14 +189,17 @@ impl App {
 
     pub fn login_dialog(&mut self, context: &Context) {
         let Some(dialog) = &self.scan else { return };
-        let (mut again, mut close) = (false, false);
+        let (mut again, mut close, mut subscribe) = (false, false, false);
         let modal = egui::Modal::new("scan".into()).show(context, |ui| {
-            ui.set_width(320.0);
+            ui.set_width(340.0);
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.vertical_centered(|ui| {
                 ui.add_space(8.0);
                 ui.heading("Log in to Steam");
-                // Everything stays where it is when the code comes and goes.
+                if dialog.request.is_some() {
+                    ui.weak("Downloading needs an account that owns Wallpaper Engine.");
+                }
+                // The buttons stay where they are, whatever is shown above them.
                 let space = vec2(ui.available_width(), 252.0);
                 let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
                 let palette = style::palette(ui);
@@ -197,31 +210,60 @@ impl App {
                         let icon = egui::RichText::new(icons::CIRCLE_CHECK).size(72.0);
                         ui.colored_label(palette.success, icon);
                     }
-                    View::Failed(problem) => drop(ui.colored_label(palette.error, problem)),
+                    // Text would be stretched otherwise.
+                    View::Failed(problem) => drop(ui.vertical_centered(|ui| {
+                        ui.set_min_height(space.y);
+                        ui.add_space(100.0);
+                        ui.colored_label(palette.error, problem);
+                    })),
                 });
-                match &dialog.view {
-                    View::Waiting => drop(ui.weak("Asking Steam for a code…")),
-                    View::Code(_) => {
-                        ui.label(
-                            "Open the Steam app on your phone, tap the shield, and scan this.",
-                        );
-                        ui.weak("Your password stays with Steam.");
+                let space = vec2(ui.available_width(), 40.0);
+                let layout = egui::Layout::top_down(egui::Align::Center);
+                ui.allocate_ui_with_layout(space, layout, |ui| {
+                    ui.set_min_height(space.y);
+                    match &dialog.view {
+                        View::Waiting => drop(ui.weak("Asking Steam for a code…")),
+                        View::Code(_) => {
+                            ui.label(
+                                "Open the Steam app on your phone, tap the shield, and scan this.",
+                            );
+                        }
+                        View::Scanned => drop(ui.label("Now confirm it on your phone.")),
+                        View::Failed(_) => {
+                            let (icon, text) = (icons::REFRESH_CW, "Get a new code");
+                            again = style::primary_button(ui, true, icon, text).clicked();
+                        }
                     }
-                    View::Scanned => drop(ui.label("Now confirm it on your phone.")),
-                    View::Failed(_) => {}
+                });
+                if dialog.request.is_some() {
+                    let about = "Subscribe to it there instead. If Wallpaper Engine is installed \
+                                 in Steam, it shows up in your library by itself";
+                    let (icon, text) = (icons::EXTERNAL_LINK, "Open in Steam");
+                    ui.columns(2, |columns| {
+                        let width = Some(columns[0].available_width());
+                        let button = style::button(&mut columns[0], true, icon, text, width);
+                        subscribe = button.on_hover_text(about).clicked();
+                        close = style::button(&mut columns[1], true, "", "Cancel", width).clicked();
+                    });
+                } else {
+                    close = style::button(ui, true, "", "Cancel", None).clicked();
                 }
-                if matches!(dialog.view, View::Failed(_)) {
-                    let icon = icons::REFRESH_CW;
-                    again = style::primary_button(ui, true, icon, "Get a new code").clicked();
-                }
-                close = style::button(ui, true, "", "Cancel", None).clicked();
                 ui.add_space(8.0);
             });
         });
         if again {
-            self.log_in();
-        } else if close || modal.should_close() {
-            self.close_login();
+            let request = self.close_login();
+            self.log_in(request);
+        } else if close || subscribe || modal.should_close() {
+            let request = self.close_login().filter(|_| subscribe);
+            if let Some(SteamRequest { item, .. }) = request {
+                self.visited_steam = true;
+                let page = format!("steam://url/CommunityFilePage/{}", item.id);
+                self.jobs.run(move |_| match super::open(page.as_ref()) {
+                    Ok(()) => Event::Done,
+                    Err(error) => Event::Problem(format!("Could not open Steam: {error}")),
+                });
+            }
         }
     }
 }

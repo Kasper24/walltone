@@ -211,7 +211,7 @@ impl App {
     }
 
     fn viewer_keys(&mut self, context: &Context) {
-        let busy = egui::Popup::is_any_open(context) || self.steam.is_some();
+        let busy = egui::Popup::is_any_open(context) || self.scan.is_some();
         if busy {
             return;
         }

@@ -132,8 +132,6 @@ pub struct Desktop {
     pub transition: Transition,
     pub thumbnail_size: ThumbnailSize,
     pub arrangement: Arrangement,
-    /// Whose password steamcmd remembers.
-    pub steam_account: String,
 }
 
 /// How a page full of wallpapers looks.

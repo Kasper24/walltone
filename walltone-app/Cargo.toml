@@ -25,20 +25,28 @@ flate2 = "1.2"
 prost = "0.14"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 qrcode = { version = "0.15", default-features = false }
+# The files it hands out are encrypted, and packed in one of three ways.
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+lzma-rs = "0.3"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 sha1 = "0.11.0"
 rfd = "0.17.2"
 
 [build-dependencies]
 embed-manifest.workspace = true
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 egui_kittest = "0.33.3"
 
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.7", features = ["process"] }
-
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rustix = { version = "1.1.7", features = ["process"] }
 secret-service = { version = "6", features = ["crypto-rust"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "server"] }
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+wayland-server = "0.31"
 
 [target.'cfg(windows)'.dependencies]
 # Remote desktops, virtual machines and some drivers have no usable OpenGL.

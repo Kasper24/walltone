@@ -19,14 +19,14 @@ mod style;
 mod transitions;
 pub mod viewer;
 
-use crate::api::{self, Http, Login, Provider};
+use crate::api::{self, Http, Provider};
 use crate::apply::Look;
 use crate::events::{Event, Jobs};
 use crate::library::{Kind, Wallpaper};
 use crate::service::Service;
 use crate::settings::{Settings, Store};
 use backdrop::{Backdrop, Strength};
-use details::{Download, SteamRequest, ThemeState};
+use details::{Download, ThemeState};
 use discover::Search;
 use egui::{pos2, vec2, Align, Align2, Context, Frame, Key, Layout, Margin, Rect, Sense, Ui};
 use library::Shelf;
@@ -112,9 +112,6 @@ pub struct App {
     shown: Option<Instant>,
     theme: ThemeState,
     downloads: HashMap<String, Download>,
-    /// A workshop item that waits for the user to log in.
-    steam: Option<SteamRequest>,
-    login: Login,
     /// Somebody is scanning a code with their phone.
     scan: Option<login::Dialog>,
     /// Something may have been subscribed to in Steam, which is not here yet.
@@ -184,8 +181,6 @@ impl App {
             shown: None,
             theme: ThemeState::default(),
             downloads: HashMap::new(),
-            steam: None,
-            login: Login::default(),
             scan: None,
             visited_steam: false,
             slideshow: Slideshow::default(),
@@ -457,7 +452,6 @@ impl App {
         });
         self.show_dock(context);
         self.show_viewer(context);
-        self.steam_dialog(context);
         self.login_dialog(context);
         self.show_toasts(context);
 
@@ -668,73 +662,6 @@ impl App {
         });
         if let Some(index) = closed {
             self.toasts.remove(index);
-        }
-    }
-
-    fn steam_dialog(&mut self, context: &Context) {
-        let Some(request) = &self.steam else { return };
-        let mut start = false;
-        let mut close = false;
-        let mut subscribe = false;
-        let modal = egui::Modal::new("steam".into()).show(context, |ui| {
-            ui.set_width(400.0);
-            ui.spacing_mut().item_spacing.y = 12.0;
-            ui.heading("Log in to Steam");
-            let palette = style::palette(ui);
-            match &request.problem {
-                Some(problem) => {
-                    ui.colored_label(palette.error, format!("{} {problem}", icons::TRIANGLE_ALERT))
-                }
-                None => ui.weak(
-                    "Downloading needs an account that owns Wallpaper Engine. The password only \
-                     goes to steamcmd, which remembers it, so this is needed just once.",
-                ),
-            };
-            let login = &mut self.login;
-            let mut entered = false;
-            for (hint, value, secret) in [
-                ("User name", &mut login.username, false),
-                ("Password", &mut login.password, true),
-                ("Steam Guard code, if you use one", &mut login.guard, false),
-            ] {
-                let edit = egui::TextEdit::singleline(value)
-                    .hint_text(hint)
-                    .password(secret)
-                    .desired_width(f32::INFINITY)
-                    .margin(vec2(12.0, 10.0));
-                let left = ui.add(edit).lost_focus();
-                entered |= left && ui.input(|input| input.key_pressed(Key::Enter));
-            }
-            ui.horizontal(|ui| {
-                let ready = !login.username.trim().is_empty();
-                start = style::primary_button(ui, ready, icons::DOWNLOAD, "Download").clicked();
-                start |= entered && ready;
-                close = style::button(ui, true, "", "Cancel", None).clicked();
-            });
-            ui.separator();
-            ui.weak(
-                "Or subscribe to it in Steam, without a password here. If Wallpaper Engine is \
-                 installed there, it shows up in your library by itself.",
-            );
-            let icon = icons::EXTERNAL_LINK;
-            subscribe = style::button(ui, true, icon, "Open in Steam", None).clicked();
-        });
-        if !(start || close || subscribe || modal.should_close()) {
-            return;
-        }
-        let Some(SteamRequest { item, then, .. }) = self.steam.take() else { return };
-        let login = self.login.clone();
-        self.login.password.clear();
-        self.login.guard.clear();
-        if start {
-            self.download_from_steam(&item, then, login);
-        } else if subscribe {
-            self.visited_steam = true;
-            let page = format!("steam://url/CommunityFilePage/{}", item.id);
-            self.jobs.run(move |_| match open(page.as_ref()) {
-                Ok(()) => Event::Done,
-                Err(error) => Event::Problem(format!("Could not open Steam: {error}")),
-            });
         }
     }
 }

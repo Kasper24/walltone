@@ -13,6 +13,8 @@ mod library;
 mod paths;
 mod service;
 mod settings;
+#[cfg(target_os = "linux")]
+mod stage;
 mod steam;
 mod theme;
 mod thumbnails;
