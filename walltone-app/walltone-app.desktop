@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Walltone
+Comment=Wallpaper and theme manager
+Exec=walltone-app
+Icon=walltone
+Terminal=false
+Categories=Utility;DesktopSettings;
+Keywords=wallpaper;background;theme;
+StartupWMClass=walltone-app

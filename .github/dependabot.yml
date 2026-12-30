@@ -1,7 +1,12 @@
 version: 2
 updates:
-  - package-ecosystem: "npm"
+  - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "daily"
+      interval: "weekly"
+    target-branch: "dev"
+  - package-ecosystem: "github-actions"
+    directories: ["/", "/.github/actions/setup"]
+    schedule:
+      interval: "weekly"
     target-branch: "dev"

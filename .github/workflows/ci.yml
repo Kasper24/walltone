@@ -2,67 +2,35 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  lint-build-test:
-    name: Lint, Build, and Test
-    runs-on: ubuntu-latest
-
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-15 }
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint (ESLint)
-        run: npm run lint:check
-
-      - name: Type check
-        run: npm run ts:check
-
-      - name: Format check (Prettier)
-        run: npm run format:check
-
-      - name: Package
-        run: npm run package
-
-  nix-build:
-    name: Build Nix Package
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v31
-
-      - name: Build Nix package
-        run: NIXPKGS_ALLOW_UNFREE=1 nix build --impure
-
-  arch-build:
-    name: Build Arch Linux Package
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Build Arch Linux package
-        uses: heyhusen/archlinux-package-action@v2
-        with:
-          path: packaging/arch
-          srcinfo: true
-          namcap: true
-          aur: true
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked

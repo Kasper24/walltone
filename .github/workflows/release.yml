@@ -1,63 +1,47 @@
-name: Build & Release
+name: Release
 
+# git tag v1.2.3 && git push origin v1.2.3
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
 
 jobs:
-  build-deb:
-    name: Build .deb package
+  version:
+    name: Check the version
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Install dependencies
-        run: npm ci
-      - name: Build .deb package
-        run: npm run make -- --targets=@electron-forge/maker-deb
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/make/deb/*/*.deb
+      - uses: actions/checkout@v7
+      - name: Compare the tag with Cargo.toml
+        run: |
+          version=$(bash packaging/version.sh)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
 
-  build-rpm:
-    name: Build .rpm package
-    runs-on: ubuntu-latest
-    container:
-      image: fedora:latest
-    steps:
-      - name: Install build dependencies in container
-        run: dnf install -y nodejs npm git && dnf groupinstall -y "C Development Tools and Libraries"
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Install dependencies
-        run: npm ci
-      - name: Build .rpm package
-        run: npm run make -- --targets=@electron-forge/maker-rpm
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/make/rpm/*/*.rpm
+  packages:
+    needs: version
+    uses: ./.github/workflows/packages.yml
 
-  build-zip:
-    name: Build .zip package
+  release:
+    name: Publish
+    needs: packages
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 20
-      - name: Install dependencies
-        run: npm ci
-      - name: Build .zip package
-        run: npm run make -- --targets=@electron-forge/maker-zip
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
-        with:
-          files: out/make/zip/linux/*.zip
+          path: files
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum ./* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Walltone ${GITHUB_REF_NAME#v}" \
+            --generate-notes ./*

@@ -1,95 +1,110 @@
+# The app and the wallpaper daemon.
 {
-  stdenv,
-  fetchurl,
-  buildNpmPackage,
-  libsecret,
-  pkg-config,
-  makeWrapper,
-  electron-bin,
-  electron,
-  swaybg,
-  mpvpaper,
-  linux-wallpaperengine,
-  cage,
-  grim,
-  ffmpeg,
-  steamcmd,
-  vips,
   lib,
+  stdenv,
+  rustPlatform,
+  makeWrapper,
+  pkg-config,
+  alsa-lib,
+  aws-lc,
+  ffmpeg,
+  fontconfig,
+  libGL,
+  libx11,
+  libxcb,
+  libxcursor,
+  libxi,
+  libxkbcommon,
+  libxrandr,
+  linux-wallpaperengine,
+  vulkan-loader,
+  wayland,
 }:
 
 let
-  electronCache =
-    { electronBin }:
-    stdenv.mkDerivation {
-      pname = "electron-cache";
-      inherit (electronBin) version src;
-      dontUnpack = true;
-      installPhase =
-        let
-          zipName = baseNameOf electronBin.src.url;
-        in
-        ''
-          mkdir -p $out
-          cp -r $src $out/${zipName}
-        '';
-    };
+  inherit (stdenv.hostPlatform) isLinux;
+
+  # Opened at run time, so nothing records that they are needed.
+  opened = [
+    libGL
+    libxkbcommon
+    vulkan-loader
+    wayland
+    libx11
+    libxcursor
+    libxi
+    libxrandr
+    libxcb
+  ];
 in
-buildNpmPackage rec {
+rustPlatform.buildRustPackage {
   pname = "walltone";
-  version = "unstable-2025-08-08";
+  version = "0.1.0";
 
-  src = ../../.;
-
-  npmDepsHash = "sha256-dryMm7BhFtFVsYZ9bI5uiwyrxvXfNcLDwx59zjRE24s=";
-
-  dontNpmBuild = true;
-  makeCacheWritable = true;
-
-  env = {
-    ELECTRON_SKIP_BINARY_DOWNLOAD = 1;
-    ELECTRON_FORGE_ELECTRON_ZIP_DIR = electronCache {
-      electronBin = electron-bin.overrideAttrs (oldAttrs: {
-        src = fetchurl {
-          url = "https://github.com/electron/electron/releases/download/v37.2.5/electron-v37.2.5-linux-x64.zip";
-          sha256 = "sha256-j7ueBRML3mDbl6BcB5aQOag+etuYhSUfkHJ60eBoS+c=";
-        };
-        version = "37.2.5";
-      });
-    };
+  src = lib.fileset.toSource {
+    root = ../../.;
+    fileset = lib.fileset.unions [
+      ../../Cargo.toml
+      ../../Cargo.lock
+      ../../assets/icon.png
+      ../../assets/icon.svg
+      ../../walltone-app/Cargo.toml
+      ../../walltone-app/build.rs
+      ../../walltone-app/assets
+      ../../walltone-app/src
+      ../../walltone-app/walltone-app.desktop
+      ../../walltone-protocol/Cargo.toml
+      ../../walltone-protocol/src
+      ../../walltone-runtime/Cargo.toml
+      ../../walltone-runtime/build.rs
+      ../../walltone-runtime/src
+    ];
   };
 
-  buildInputs = [
-    libsecret
-    vips
-  ];
+  cargoLock.lockFile = ../../Cargo.lock;
 
   nativeBuildInputs = [
-    pkg-config
     makeWrapper
+    pkg-config
+    rustPlatform.bindgenHook
   ];
 
-  postBuild = ''
-    npm run package
+  buildInputs = [
+    aws-lc
+    ffmpeg
+  ]
+  ++ lib.optionals isLinux [
+    alsa-lib
+    wayland
+  ];
+
+  postInstall = lib.optionalString isLinux ''
+    install -Dm644 walltone-app/walltone-app.desktop -t $out/share/applications
+    install -Dm644 assets/icon.png $out/share/pixmaps/walltone.png
+    install -Dm644 assets/icon.svg $out/share/icons/hicolor/scalable/apps/walltone.svg
   '';
 
-  postInstall = ''
-    makeWrapper ${lib.getExe electron} $out/bin/${pname} \
-      --set-default NODE_ENV production \
-      --add-flags $out/lib/node_modules/${pname}/.vite/build/main.js \
-      --prefix PATH : ${
+  # A search path in the programs, and not LD_LIBRARY_PATH, which would also
+  # reach the hooks and programs that they start.
+  postFixup = lib.optionalString isLinux ''
+    for program in walltone-app walltone-runtime; do
+      patchelf --add-rpath ${lib.makeLibraryPath opened} $out/bin/$program
+    done
+    wrapProgram $out/bin/walltone-app \
+      --set-default WALLTONE_LAUNCHER walltone-app \
+      --suffix PATH : ${
         lib.makeBinPath [
-          swaybg
-          mpvpaper
+          fontconfig
           linux-wallpaperengine
-          cage
-          grim
-          ffmpeg
-          steamcmd
         ]
       }
-
-    install -Dm644 walltone.desktop $out/share/applications/walltone.desktop
-    install -Dm644 assets/icon.png $out/share/pixmaps/walltone.png
   '';
+
+  meta = {
+    description = "Wallpaper and theme manager, with its wallpaper daemon";
+    homepage = "https://github.com/Kasper24/walltone";
+    license = lib.licenses.gpl3Only;
+    mainProgram = "walltone-app";
+    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+  };
 }
