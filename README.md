@@ -82,7 +82,7 @@ The [releases](https://github.com/Kasper24/walltone/releases) have everything in
 | Fedora, openSUSE Tumbleweed | `.rpm`, with `sudo dnf install ./walltone-*.rpm` or `sudo zypper install --allow-unsigned-rpm ./walltone-*.rpm` |
 | Other Linux distributions | `.tar.gz`, unpack it anywhere and start `walltone-app` |
 | Windows 10 and 11 | `-setup.exe`, or the `.zip` to do without installing |
-| macOS 15 and newer | `.dmg`, `arm64` for Apple's processors and `x86_64` for Intel's |
+| macOS 15 and newer, with an Apple processor | `.dmg`. On an Intel Mac, build it [from source](#from-source) |
 
 Windows and macOS warn about programs from people who do not pay for a certificate. On Windows, choose
 `More info` → `Run anyway`. On macOS, open it once, and then allow it in `System Settings` → `Privacy & Security`.

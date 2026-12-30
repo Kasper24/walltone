@@ -20,8 +20,7 @@ jobs:
           # The oldest system that the packages run on is the one they are built on.
           - { name: Linux, os: ubuntu-24.04, folder: linux }
           - { name: Windows, os: windows-latest, folder: windows }
-          - { name: macOS (Apple), os: macos-15, folder: macos }
-          - { name: macOS (Intel), os: macos-15-intel, folder: macos }
+          - { name: macOS, os: macos-15, folder: macos }
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
