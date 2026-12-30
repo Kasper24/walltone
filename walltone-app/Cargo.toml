@@ -32,6 +32,7 @@ lzma-rs = "0.3"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 sha1 = "0.11.0"
 rfd = "0.17.2"
+trash = "5.4"
 
 [build-dependencies]
 embed-manifest.workspace = true
@@ -41,9 +42,10 @@ winresource = { version = "0.1", default-features = false }
 egui_kittest = "0.33.3"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-rustix = { version = "1.1.7", features = ["process"] }
+rustix = { version = "1.1.7", features = ["event", "pipe", "process"] }
 secret-service = { version = "6", features = ["crypto-rust"] }
-wayland-client = "0.31"
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "server"] }
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 wayland-server = "0.31"

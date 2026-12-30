@@ -13,6 +13,13 @@ use egui::Ui;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// What a right click offers.
+enum Menu {
+    Show,
+    Download,
+    OpenPage,
+}
+
 /// How long after the last change in the menu to search, while it stays open.
 pub const PAUSE: Duration = Duration::from_millis(600);
 
@@ -311,6 +318,7 @@ impl App {
         }
         let mut chosen = None;
         let mut activated = None;
+        let mut from_menu = None;
         if search.items.is_empty() {
             if search.loading {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -326,7 +334,9 @@ impl App {
                 arrangement: desktop.arrangement,
                 away: self.viewer.away(),
                 squares: provider == Provider::Workshop,
+                marking: false,
             };
+            let mut wanted = None;
             let projects = self.shelves.get(&library::Kind::Project);
             let downloads = &self.downloads;
             let clicked = grid::show(
@@ -360,9 +370,30 @@ impl App {
                         active: false,
                         owned,
                         arriving: downloads.get(&item.id).map(|download| download.progress),
+                        favorite: None,
+                        marked: false,
+                    }
+                },
+                |ui, index| {
+                    ui.set_min_width(190.0);
+                    let (item, _) = &items[index];
+                    let owned = item.kind == Kind::Workshop
+                        && projects.is_some_and(|shelf| shelf.find(&item.id).is_some());
+                    let mut entry = |ui: &mut Ui, icon: &str, text: &str, what: Menu| {
+                        if ui.button(format!("{icon}   {text}")).clicked() {
+                            wanted = Some((Arc::clone(item), what));
+                        }
+                    };
+                    entry(ui, icons::WALLPAPER, "Set as wallpaper", Menu::Show);
+                    if !owned && !downloads.contains_key(&item.id) {
+                        entry(ui, icons::DOWNLOAD, "Download", Menu::Download);
+                    }
+                    if item.page.starts_with("https://") {
+                        entry(ui, icons::EXTERNAL_LINK, "Open page", Menu::OpenPage);
                     }
                 },
             );
+            from_menu = wanted;
             self.viewer.set_home(clicked.home);
             if clicked.at_end && !search.loading && search.error.is_none() {
                 more = more.or(search.next);
@@ -371,7 +402,13 @@ impl App {
             activated = clicked.activated.and_then(get);
             chosen = clicked.selected.and_then(|(index, rect)| Some((get(index)?, rect, index)));
         }
-        if let Some(item) = activated {
+        if let Some((item, what)) = from_menu {
+            match what {
+                Menu::Show => self.show_wallpaper(&Selection::Online(item)),
+                Menu::Download => self.download(&item, details::Then::Nothing),
+                Menu::OpenPage => ui.ctx().open_url(egui::OpenUrl::new_tab(&item.page)),
+            }
+        } else if let Some(item) = activated {
             self.show_wallpaper(&Selection::Online(item));
         } else if let Some((item, rect, index)) = chosen {
             self.select(Selection::Online(item), Some(rect), Some(index));

@@ -13,6 +13,7 @@ enum Command {
     Refresh,
 }
 
+#[derive(Clone)]
 pub struct Service {
     commands: Sender<Command>,
     watching: Arc<AtomicBool>,
@@ -63,6 +64,8 @@ impl Worker {
             let pause = match self.expecting {
                 1.. => Duration::from_millis(250),
                 0 if self.watching.load(Ordering::Relaxed) => Duration::from_secs(2),
+                // The window may still be visible beside another one.
+                0 if self.has_playlist() => Duration::from_secs(5),
                 0 => Duration::from_secs(3600),
             };
             self.expecting = self.expecting.saturating_sub(1);
@@ -109,6 +112,11 @@ impl Worker {
             }
         }
         None
+    }
+
+    fn has_playlist(&self) -> bool {
+        let status = self.last.iter().flatten().next();
+        status.is_some_and(|status| !status["playlist"].is_null())
     }
 
     fn report(&mut self) {

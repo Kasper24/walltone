@@ -1,5 +1,6 @@
 //! The window.
 
+mod actions;
 mod backdrop;
 mod details;
 mod discover;
@@ -13,9 +14,9 @@ mod login;
 mod movie;
 mod options;
 mod pictures;
+mod playlists;
 mod settings;
 mod slider;
-mod slideshow;
 pub mod style;
 mod transitions;
 pub mod viewer;
@@ -26,14 +27,15 @@ use crate::events::{Event, Jobs};
 use crate::library::{Kind, Wallpaper};
 use crate::service::Service;
 use crate::settings::{Settings, Store};
+use actions::Marks;
 use backdrop::{Backdrop, Strength};
 use details::{Download, ThemeState};
 use discover::Search;
 use egui::{pos2, vec2, Align, Align2, Context, Frame, Key, Layout, Margin, Rect, Sense, Ui};
 use library::Shelf;
 use pictures::{Origin, Pictures};
+use playlists::{List, Naming};
 use settings::Part;
-use slideshow::Slideshow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -41,13 +43,13 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer::Viewer;
-use walltone_protocol::{Playlist, Request, Source, Status};
+use walltone_protocol::{Source, Status};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Library(Kind),
     Discover(Provider),
-    Slideshow,
+    Playlists(List),
     Settings(Part),
 }
 
@@ -75,6 +77,7 @@ pub struct App {
     /// Where to go back to.
     last_library: Kind,
     last_provider: Provider,
+    last_playlist: Option<List>,
     /// Whether to go to the videos of sites that also have pictures.
     videos: bool,
     focused: bool,
@@ -119,9 +122,22 @@ pub struct App {
     scan: Option<login::Dialog>,
     /// Something may have been subscribed to in Steam, which is not here yet.
     visited_steam: bool,
-    slideshow: Slideshow,
+    marks: Marks,
+    naming: Option<Naming>,
+    /// Once the look of what is playing was taken over.
+    styled: Option<()>,
+    /// Whether files are being held above the window.
+    dragging: bool,
+    #[cfg(target_os = "linux")]
+    drops: Option<crate::drops::wayland::Listener>,
     autostart: bool,
     toasts: Vec<Toast>,
+}
+
+/// Whether the keys are for some text.
+fn is_typing(context: &Context) -> bool {
+    let focused = context.memory(|memory| memory.focused());
+    focused.is_some_and(|id| egui::TextEdit::load_state(context, id).is_some())
 }
 
 impl App {
@@ -155,6 +171,7 @@ impl App {
             page: Page::Library(first),
             last_library: first,
             last_provider: Provider::Wallhaven,
+            last_playlist: None,
             videos: false,
             focused: true,
             store,
@@ -188,7 +205,12 @@ impl App {
             downloads: HashMap::new(),
             scan: None,
             visited_steam: false,
-            slideshow: Slideshow::default(),
+            marks: Marks::default(),
+            naming: None,
+            styled: None,
+            dragging: false,
+            #[cfg(target_os = "linux")]
+            drops: None,
             autostart: crate::autostart::is_enabled(),
             toasts: Vec::new(),
         };
@@ -223,7 +245,11 @@ impl App {
             Event::Scanned(kind, found) => {
                 let names = found.wallpapers.iter().map(|w| w.name.as_str());
                 self.fonts.check(&self.jobs.context, names);
-                self.shelves.entry(kind).or_default().fill(found.wallpapers);
+                let shelf = self.shelves.entry(kind).or_default();
+                shelf.fill(found.wallpapers);
+                if std::mem::take(&mut shelf.again) {
+                    self.scan(kind);
+                }
                 if let Some(problem) = found.problems.first() {
                     let more = match found.problems.len() - 1 {
                         0 => String::new(),
@@ -296,6 +322,12 @@ impl App {
                 self.toast(true, error);
             }
             Event::Picked(pick, path) => self.picked(pick, &path),
+            #[cfg(target_os = "linux")]
+            Event::Dragging(dragging) => self.dragging = dragging,
+            #[cfg(target_os = "linux")]
+            Event::Dropped(paths) => self.dropped(paths),
+            Event::Imported(imported) => self.imported(imported),
+            Event::Trashed(result) => self.trashed(result),
         }
     }
 
@@ -312,6 +344,10 @@ impl App {
                 active.insert(PathBuf::from(path));
             }
         }
+        let playlist = self.status.iter().filter_map(|status| status.playlist.as_ref());
+        // Scenes from a playlist are drawn by something else.
+        let scene = playlist.filter_map(|playlist| playlist.current.as_ref()).map(PathBuf::from);
+        active.extend(scene.filter(|path| path.is_dir()));
         // The daemon only knows about those it draws itself.
         self.scenes.clear();
         for (output, saved) in &self.settings.internal.last_wallpaper {
@@ -368,26 +404,6 @@ impl App {
             None => Wallpaper::from_file(&path),
         };
         Some(Arc::new(wallpaper))
-    }
-
-    fn start_slideshow(&mut self, playlist: Playlist) {
-        // Scenes would cover it, or be covered by it.
-        let outputs: Vec<String> = playlist.style.outputs.iter().map(|t| t.id.clone()).collect();
-        let last = &mut self.settings.internal.last_wallpaper;
-        last.retain(|output, _| !outputs.is_empty() && !outputs.contains(output));
-        let screens = crate::engine::remembered(last, &[]);
-        let assets = self.settings.wallpaper_sources.wallpaper_engine_assets_folder.clone();
-        self.service.send(Request::Playlist(playlist));
-        self.jobs.run(move |_| {
-            if !crate::engine::is_running() {
-                return Event::Done;
-            }
-            match crate::engine::show(&screens, &assets) {
-                Ok(()) => Event::Done,
-                Err(error) => Event::Problem(error),
-            }
-        });
-        self.update_active();
     }
 
     /// Picks up what other programs have changed in the settings.
@@ -459,12 +475,14 @@ impl App {
         self.show_dock(context);
         self.show_viewer(context);
         self.login_dialog(context);
+        self.naming_dialog(context);
+        self.receive_files(context);
         self.show_toasts(context);
         self.remember_look();
 
         self.pictures.end();
         // Not in the middle of typing or dragging.
-        if !context.wants_keyboard_input() && !context.is_using_pointer() {
+        if !is_typing(context) && !context.is_using_pointer() {
             if std::mem::take(&mut self.rescan) {
                 self.shelves.values_mut().for_each(|shelf| shelf.scanned = false);
             }
@@ -481,8 +499,10 @@ impl App {
                     self.videos = provider.is_videos();
                 }
             }
-            _ => {}
+            Page::Playlists(list) => self.last_playlist = Some(list),
+            Page::Settings(_) => {}
         }
+        self.marks.clear();
         self.viewer.open = false;
         // It has nowhere to fly back to.
         self.selection = None;
@@ -514,7 +534,7 @@ impl App {
         match page {
             Page::Library(kind) => self.library_page(&mut ui, kind),
             Page::Discover(provider) => self.discover_page(&mut ui, provider),
-            Page::Slideshow => self.slideshow_page(&mut ui),
+            Page::Playlists(list) => self.playlists_page(&mut ui, list),
             Page::Settings(part) => self.settings_page(&mut ui, part),
         }
     }
@@ -532,9 +552,10 @@ impl App {
             if style::heading_link(ui, discover, "Discover").clicked() && !discover {
                 self.page = Page::Discover(self.last_provider);
             }
-            let slideshow = self.page == Page::Slideshow;
-            if style::heading_link(ui, slideshow, "Slideshow").clicked() {
-                self.page = Page::Slideshow;
+            let playlists = matches!(self.page, Page::Playlists(_));
+            if style::heading_link(ui, playlists, "Playlists").clicked() && !playlists {
+                let first = self.last_playlist.unwrap_or_else(|| self.first_playlist());
+                self.page = Page::Playlists(first);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if style::icon_button(ui, icons::SETTINGS, "Settings").clicked()
@@ -545,9 +566,6 @@ impl App {
             });
         });
         ui.add_space(6.0);
-        if self.page == Page::Slideshow {
-            return;
-        }
         self.page_tabs(ui);
         if self.can_search() {
             ui.add_space(6.0);
@@ -564,7 +582,7 @@ impl App {
         match self.page {
             Page::Library(kind) => self.can_search_library(kind),
             Page::Discover(provider) => self.has_key(provider),
-            Page::Slideshow | Page::Settings(_) => false,
+            Page::Playlists(_) | Page::Settings(_) => false,
         }
     }
 
@@ -586,11 +604,28 @@ impl App {
                     self.discover_search(ui, provider);
                 }
             }
-            Page::Slideshow | Page::Settings(_) => {}
+            Page::Playlists(_) | Page::Settings(_) => {}
         }
     }
 
     fn page_tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if !matches!(self.page, Page::Playlists(_)) {
+                return self.scrolling_tabs(ui);
+            }
+            let room = ui.available_width() - 42.0;
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                self.scrolling_tabs(ui);
+            });
+            // Always in sight, however many there are.
+            if style::icon_button(ui, icons::PLUS, "New playlist").clicked() {
+                self.name_playlist(None, Vec::new());
+            }
+        });
+    }
+
+    fn scrolling_tabs(&mut self, ui: &mut Ui) {
         style::scrolling(ui, "tabs", |ui| match self.page {
             Page::Library(_) => {
                 let all = [
@@ -618,8 +653,123 @@ impl App {
                 let all = Part::ALL.map(|part| (Page::Settings(part), part.icon(), part.title()));
                 style::pills(ui, "settings", &mut self.page, &all);
             }
-            Page::Slideshow => {}
+            Page::Playlists(_) => self.playlist_tabs(ui),
         });
+    }
+
+    // ---- files from elsewhere -------------------------------------------
+
+    /// Hears about files on Wayland. It ends before the window does.
+    #[cfg(target_os = "linux")]
+    pub fn listen_for_drops(&mut self, window: &eframe::CreationContext<'_>) {
+        use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+        let Ok(handle) = window.display_handle() else { return };
+        if let RawDisplayHandle::Wayland(wayland) = handle.as_raw() {
+            let display = wayland.display.as_ptr();
+            // SAFETY: the connection is closed after this program is done with the window.
+            self.drops =
+                unsafe { crate::drops::wayland::Listener::new(display, self.jobs.clone()) };
+        }
+    }
+
+    fn receive_files(&mut self, context: &Context) {
+        let (above, dropped) = context.input(|input| {
+            let dropped = input.raw.dropped_files.iter().filter_map(|file| file.path.clone());
+            (!input.raw.hovered_files.is_empty(), dropped.collect::<Vec<_>>())
+        });
+        if !dropped.is_empty() {
+            self.dropped(dropped);
+        }
+        if !above && !self.dragging {
+            return;
+        }
+        let playlist = match self.page {
+            Page::Playlists(List::Own(index)) => self.settings.desktop.playlists.get(index),
+            _ => None,
+        };
+        let text = match playlist {
+            Some(playlist) => format!("Drop to add to {}", playlist.name),
+            None => "Drop to add to your library".into(),
+        };
+        let layer = egui::LayerId::new(egui::Order::Foreground, "drop".into());
+        let (painter, screen) = (context.layer_painter(layer), context.content_rect());
+        let palette = style::on_picture(context);
+        painter.rect_filled(screen, 0, egui::Color32::from_black_alpha(170));
+        let ring = egui::Stroke::new(2.0_f32, palette.accent);
+        painter.rect_stroke(screen.shrink(18.0), 18, ring, egui::StrokeKind::Inside);
+        let middle = screen.center();
+        let (place, white) = (Align2::CENTER_CENTER, egui::Color32::WHITE);
+        let above = middle - vec2(0.0, 34.0);
+        painter.text(above, place, icons::DOWNLOAD, style::icon_font(44.0), white);
+        painter.text(middle + vec2(0.0, 22.0), place, text, style::bold_font(20.0), white);
+        let about = "Images, videos and folders";
+        painter.text(middle + vec2(0.0, 50.0), place, about, style::font(14.0), palette.weak);
+    }
+
+    fn dropped(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            let text = "Only files can be dropped here. Save the picture first.";
+            return self.toast(true, text);
+        }
+        let sources = self.settings.wallpaper_sources.clone();
+        self.jobs.run(move |_| {
+            Event::Imported(crate::drops::import(&paths, &sources, crate::drops::folder))
+        });
+    }
+
+    fn imported(&mut self, imported: crate::drops::Imported) {
+        let sources = &mut self.settings.wallpaper_sources;
+        for (kind, folder) in &imported.folders {
+            let known = match kind {
+                Kind::Video => &mut sources.video_folders,
+                Kind::Project => &mut sources.wallpaper_engine_folders,
+                Kind::Image | Kind::Shader => &mut sources.image_folders,
+            };
+            if !known.iter().any(|known| crate::library::expand_home(known) == *folder) {
+                known.push(folder.to_string_lossy().into_owned());
+            }
+        }
+        for problem in imported.problems.iter().take(3) {
+            self.toast(true, problem.as_str());
+        }
+        let kinds: Vec<_> =
+            imported.folders.iter().chain(&imported.files).map(|(kind, _)| *kind).collect();
+        let Some(first) = kinds.first() else { return };
+        kinds.iter().for_each(|kind| self.scan(*kind));
+        let folders = imported
+            .folders
+            .iter()
+            .any(|(_, folder)| !imported.files.iter().any(|(_, file)| file.starts_with(folder)));
+        if let Page::Playlists(List::Own(index)) = self.page {
+            let files = imported.files.iter().map(|(_, file)| file.to_string_lossy().into_owned());
+            let files: Vec<_> = files.collect();
+            if !files.is_empty() {
+                self.add_to_playlist(index, &files);
+            }
+            if let Some(own) = self.settings.desktop.playlists.get_mut(index).filter(|_| folders) {
+                let folders = imported.folders.iter().map(|(_, folder)| folder);
+                let folders = folders
+                    .filter(|folder| !imported.files.iter().any(|(_, f)| f.starts_with(folder)))
+                    .map(|folder| folder.to_string_lossy().into_owned());
+                for folder in folders {
+                    if !own.folders.contains(&folder) {
+                        own.folders.push(folder);
+                    }
+                }
+            }
+            return;
+        }
+        let text = match imported.files.len() {
+            0 => "The folder is part of your library now.".into(),
+            1 => "1 wallpaper added to your library.".into(),
+            count => format!("{count} wallpapers added to your library."),
+        };
+        self.toast(false, text);
+        // To where they can be seen.
+        if self.page != Page::Library(*first) {
+            self.page = Page::Library(*first);
+            self.page_changed();
+        }
     }
 
     fn show_toasts(&mut self, context: &Context) {

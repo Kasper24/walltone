@@ -8,6 +8,8 @@ use super::{icons, App, Page, SearchBar, Selection};
 use crate::events::{Event, Pick};
 use crate::library::{self, Filter, Kind, Sorting, Wallpaper};
 use egui::Ui;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -17,8 +19,14 @@ pub struct Shelf {
     /// What passes the filter it was made with.
     shown: Vec<Arc<Wallpaper>>,
     shown_for: Option<Filter>,
+    /// Which of them there are, if only those are shown.
+    pub favorites: Option<Vec<String>>,
+    /// Where each one is in `all`, by its key.
+    places: HashMap<String, usize>,
     tags: Vec<String>,
     pub scanning: bool,
+    /// Whether to do it once more after that.
+    pub again: bool,
     pub scanned: bool,
 }
 
@@ -27,6 +35,7 @@ impl Shelf {
         self.tags = wallpapers.iter().flat_map(|w| w.tags.iter().cloned()).collect();
         self.tags.sort_unstable_by_key(|tag| tag.to_lowercase());
         self.tags.dedup();
+        self.places = wallpapers.iter().enumerate().map(|(i, w)| (w.key(), i)).collect();
         self.all = wallpapers;
         self.shown_for = None;
         self.scanning = false;
@@ -37,16 +46,41 @@ impl Shelf {
         self.all.iter().find(|wallpaper| wallpaper.id == id)
     }
 
+    pub fn by_key(&self, key: &str) -> Option<&Arc<Wallpaper>> {
+        self.places.get(key).and_then(|place| self.all.get(*place))
+    }
+
+    pub fn remove(&mut self, paths: &[PathBuf]) {
+        let mut left = std::mem::take(&mut self.all);
+        left.retain(|wallpaper| !paths.contains(&wallpaper.path));
+        let (scanning, scanned) = (self.scanning, self.scanned);
+        self.fill(left);
+        (self.scanning, self.scanned) = (scanning, scanned);
+    }
+
     pub fn shown(&self) -> &[Arc<Wallpaper>] {
         &self.shown
     }
 
     /// Has to be called before looking at what is shown.
-    fn update(&mut self) {
+    fn update(&mut self, favorites: &[String]) {
+        if let Some(known) = self.favorites.as_mut().filter(|known| *known != favorites) {
+            *known = favorites.into();
+            self.shown_for = None;
+        }
         if self.shown_for.as_ref() != Some(&self.filter) {
             self.shown = self.filter.apply(&self.all);
+            if let Some(favorites) = &self.favorites {
+                let favorites: HashSet<_> = favorites.iter().collect();
+                self.shown.retain(|wallpaper| favorites.contains(&wallpaper.key()));
+            }
             self.shown_for = Some(self.filter.clone());
         }
+    }
+
+    pub fn show_favorites(&mut self, only: bool) {
+        self.favorites = only.then(Vec::new);
+        self.shown_for = None;
     }
 }
 
@@ -54,6 +88,8 @@ impl App {
     pub fn scan(&mut self, kind: Kind) {
         let shelf = self.shelves.entry(kind).or_default();
         if shelf.scanning {
+            // It may have missed what is new.
+            shelf.again = true;
             return;
         }
         shelf.scanning = true;
@@ -89,6 +125,13 @@ impl App {
         }
         let sorting = &mut shelf.filter.sorting;
         style::choice(ui, "sorting", sorting, &Sorting::ALL, |s| s.title().into());
+        let only = shelf.favorites.is_some();
+        let about = if only { "Show all wallpapers" } else { "Only show favorites" };
+        let icon = if only { icons::HEART_FILLED } else { icons::HEART };
+        if style::toggle_button(ui, only, icon, about).clicked() {
+            shelf.show_favorites(!only);
+            self.marks.clear();
+        }
     }
 
     /// Words to look for, and the tags that were chosen.
@@ -129,16 +172,28 @@ impl App {
             Kind::Project => sources.wallpaper_engine_folders.len(),
             Kind::Shader => 1,
         };
+        let menu = self.menu();
         let Some(shelf) = self.shelves.get_mut(&kind) else { return };
-        shelf.update();
+        shelf.update(&self.settings.desktop.favorites);
         if shelf.all.is_empty() && !shelf.scanning {
             return self.empty_library(ui, kind, folders > 0);
         }
         if shelf.shown.is_empty() && !shelf.all.is_empty() {
+            let is_searching =
+                Filter { sorting: shelf.filter.sorting, ..Filter::default() } != shelf.filter;
+            if shelf.favorites.is_some() && !is_searching {
+                let text = "Click the heart on a wallpaper that you like, or press F.";
+                return style::empty(ui, icons::HEART, "No favorites here yet", text, |ui| {
+                    if style::button(ui, true, icons::X, "Show all wallpapers", None).clicked() {
+                        shelf.show_favorites(false);
+                    }
+                });
+            }
             let text = "No wallpaper matches your search.";
             return style::empty(ui, icons::SEARCH, "Nothing found", text, |ui| {
                 if style::button(ui, true, icons::X, "Clear the search", None).clicked() {
                     shelf.filter = Filter { sorting: shelf.filter.sorting, ..Filter::default() };
+                    shelf.show_favorites(false);
                 }
             });
         }
@@ -150,9 +205,18 @@ impl App {
             arrangement: desktop.arrangement,
             away: self.viewer.away(),
             squares: kind == Kind::Project,
+            marking: !self.marks.is_empty(),
         };
-        let clicked =
-            grid::show(ui, kind.name(), &mut self.pictures, options, shown.len(), |index| {
+        let favorites: HashSet<_> = desktop.favorites.iter().map(String::as_str).collect();
+        let marks = &self.marks;
+        let mut chosen = None;
+        let clicked = grid::show(
+            ui,
+            kind.name(),
+            &mut self.pictures,
+            options,
+            shown.len(),
+            |index| {
                 let wallpaper = &shown[index];
                 let badge = wallpaper.project.as_ref().map(|project| match project.kind.as_str() {
                     "video" => (icons::FILM, "Video"),
@@ -168,9 +232,45 @@ impl App {
                     active: active.contains(&wallpaper.path),
                     owned: false,
                     arriving: None,
+                    favorite: Some(favorites.contains(wallpaper.key().as_str())),
+                    marked: marks.contains(&wallpaper.key()),
                 }
-            });
+            },
+            |ui, index| {
+                // It is for all that are marked, if it was opened on one of them.
+                let one = vec![shown[index].clone()];
+                let all = if marks.contains(&one[0].key()) {
+                    shown.iter().filter(|w| marks.contains(&w.key())).cloned().collect()
+                } else {
+                    one
+                };
+                let liked = all.iter().all(|w| favorites.contains(w.key().as_str()));
+                if let Some(action) = menu.show(ui, &all, liked, true) {
+                    chosen = Some((action, all));
+                }
+            },
+        );
         self.viewer.set_home(clicked.home);
+        if let Some(wallpaper) = clicked.favorite.and_then(|index| shown.get(index)) {
+            let key = wallpaper.key();
+            return self.toggle_favorites(&[key]);
+        }
+        if let Some((action, wallpapers)) = chosen {
+            return self.perform(action, &wallpapers);
+        }
+        let modifiers = ui.input(|input| input.modifiers);
+        let marked = clicked.marked.or_else(|| {
+            let marking = !self.marks.is_empty() || modifiers.command || modifiers.shift;
+            clicked.selected.filter(|_| marking).map(|(index, _)| index)
+        });
+        if let Some(index) = marked {
+            if modifiers.shift {
+                self.marks.extend_to(shown, index);
+            } else {
+                self.marks.toggle(shown, index);
+            }
+            return;
+        }
         if let Some(wallpaper) = clicked.activated.and_then(|index| shown.get(index)).cloned() {
             return self.show_wallpaper(&Selection::Local(wallpaper));
         }
@@ -178,7 +278,14 @@ impl App {
             if let Some(wallpaper) = shown.get(index).cloned() {
                 self.select(Selection::Local(wallpaper), Some(rect), Some(index));
             }
+            return;
         }
+        self.grid_keys(ui.ctx(), kind, clicked.at);
+    }
+
+    /// Finds what was remembered by its key, once everything has been looked for.
+    pub fn wallpaper(&self, key: &str) -> Option<&Arc<Wallpaper>> {
+        self.shelves.values().find_map(|shelf| shelf.by_key(key))
     }
 
     /// Something to be surprised by.

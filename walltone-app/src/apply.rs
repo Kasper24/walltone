@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use walltone_protocol::{
-    Client, Effect, Output, Preview, Request, Scaling, Scene, Target, Transition,
+    Client, Effect, Output, Preview, Request, Scaling, Scene, Status, Target, Transition,
 };
 
 /// How a wallpaper should look. What belongs to the wallpaper itself is
@@ -55,6 +55,43 @@ impl Default for Look {
     }
 }
 
+/// For playlists, where the daemon does not need us for anything else.
+pub fn show_scene(settings: &Settings, folder: &Path, outputs: &[String]) -> Result<(), String> {
+    let wallpaper = Wallpaper::from_project(folder)?;
+    let look = settings.desktop.looks.get(&wallpaper.key()).cloned().unwrap_or_default();
+    let mut screens = engine::remembered(&settings.internal.last_wallpaper, outputs);
+    screens.extend(on_outputs(&wallpaper, &look, outputs));
+    engine::show(&screens, &settings.wallpaper_sources.wallpaper_engine_assets_folder)
+}
+
+/// Only leaves those that belong to other outputs.
+pub fn end_scenes(settings: &Settings, outputs: &[String]) -> Result<(), String> {
+    let screens = engine::remembered(&settings.internal.last_wallpaper, outputs);
+    engine::show(&screens, &settings.wallpaper_sources.wallpaper_engine_assets_folder)
+}
+
+fn on_outputs<'a>(
+    wallpaper: &'a Wallpaper,
+    look: &'a Look,
+    outputs: &'a [String],
+) -> impl Iterator<Item = engine::Screen> + 'a {
+    outputs.iter().map(|output| engine::Screen {
+        output: output.clone(),
+        project: wallpaper.path.clone(),
+        scaling: Some(look.scaling),
+        options: look.engine.clone(),
+        own: look.own.clone(),
+    })
+}
+
+/// How to bring a scene back later.
+pub fn saved_scene(wallpaper: &Wallpaper, look: &Look, outputs: &[String]) -> Value {
+    let mut extra = Map::new();
+    extra.insert("wallpaperEngineOptions".into(), to_json(&look.engine));
+    extra.insert("wallpaperEngineProperties".into(), to_json(&look.own));
+    wallpaper.to_saved(outputs, look.scaling, extra)
+}
+
 /// Shows a wallpaper. Returns what to remember for each output.
 ///
 /// The second part has problems that did not prevent it from being shown.
@@ -80,7 +117,6 @@ pub fn show(
     let last = &settings.internal.last_wallpaper;
     let assets = &settings.wallpaper_sources.wallpaper_engine_assets_folder;
     let mut problems = Vec::new();
-    let mut extra = Map::new();
 
     if let Some(source) = wallpaper.source() {
         let mut scene = Scene::new(source);
@@ -99,18 +135,10 @@ pub fn show(
         }
     } else {
         let mut screens = engine::remembered(last, &outputs);
-        screens.extend(outputs.iter().map(|output| engine::Screen {
-            output: output.clone(),
-            project: wallpaper.path.clone(),
-            scaling: Some(look.scaling),
-            options: look.engine.clone(),
-            own: look.own.clone(),
-        }));
+        screens.extend(on_outputs(wallpaper, look, &outputs));
         engine::show(&screens, assets)?;
         // Otherwise it would come back the next time the daemon starts.
         client.request(Request::Clear { outputs: outputs.clone() }).map_err(sentence)?;
-        extra.insert("wallpaperEngineOptions".into(), to_json(&look.engine));
-        extra.insert("wallpaperEngineProperties".into(), to_json(&look.own));
         if !copies.is_empty() {
             let mut screen = screens[screens.len() - 1].clone();
             screen.output.clone_from(&largest.id);
@@ -150,7 +178,10 @@ pub fn show(
         }
         let _ = fs::remove_file(&picture);
     }
-    let saved = wallpaper.to_saved(&outputs, look.scaling, extra);
+    let saved = match wallpaper.source() {
+        Some(_) => wallpaper.to_saved(&outputs, look.scaling, Map::new()),
+        None => saved_scene(wallpaper, look, &outputs),
+    };
     Ok((outputs.into_iter().map(|output| (output, saved.clone())).collect(), problems))
 }
 
@@ -319,7 +350,13 @@ fn run_hook(hook: &str) -> Result<(), String> {
 /// Brings back the last wallpaper, for when the user logs in.
 pub fn restore(settings: &Settings) -> Result<(), String> {
     // The daemon remembers its own wallpapers and needs no help with those.
-    Client::connect_or_start().map_err(sentence)?;
+    let mut client = Client::connect_or_start().map_err(sentence)?;
+    let status: Status = client.query(Request::Status).map_err(sentence)?;
+    let current = status.playlist.and_then(|playlist| playlist.current);
+    if current.is_some_and(|path| Path::new(&path).is_dir()) {
+        // Scenes from a playlist bring back those on other outputs as well.
+        return Ok(());
+    }
     let screens = engine::remembered(&settings.internal.last_wallpaper, &[]);
     if screens.is_empty() || engine::is_running() {
         return Ok(());

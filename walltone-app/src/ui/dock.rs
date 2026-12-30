@@ -10,38 +10,44 @@ use walltone_protocol::{ConfigPatch, Request, Source};
 
 const HEIGHT: f32 = 44.0;
 
+/// Something at the bottom of the window, which comes up from below.
+pub fn floating(context: &Context, id: Id, shown: bool, contents: impl FnOnce(&mut Ui)) {
+    let ease = egui::emath::easing::cubic_out;
+    let up = context.animate_bool_with_time_and_easing(id, shown, 0.25, ease);
+    if up <= 0.0 {
+        return;
+    }
+    egui::Area::new(id)
+        .order(Order::Middle)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -20.0 + 90.0 * (1.0 - up)))
+        .interactable(shown)
+        .show(context, |ui| {
+            let palette = palette(ui);
+            let shadow = ui.visuals().popup_shadow;
+            Frame::new()
+                .fill(palette.surface)
+                .stroke(egui::Stroke::new(1.0_f32, palette.line))
+                .shadow(shadow)
+                .corner_radius(20)
+                .inner_margin(Margin::symmetric(10, 9))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(HEIGHT);
+                        contents(ui);
+                    });
+                });
+        });
+}
+
 impl App {
     pub fn show_dock(&mut self, context: &Context) {
+        let has_dock =
+            matches!(self.page, Page::Library(_) | Page::Discover(_) | Page::Playlists(_));
+        let shown = has_dock && !self.viewer.open;
+        self.show_marks(context, shown);
         let nothing = self.status.is_none() && self.scenes.is_empty();
-        let shown = !nothing
-            && !self.viewer.open
-            && matches!(self.page, Page::Library(_) | Page::Discover(_) | Page::Slideshow);
-        let ease = egui::emath::easing::cubic_out;
-        let id = Id::new("dock");
-        let up = context.animate_bool_with_time_and_easing(id, shown, 0.25, ease);
-        if up <= 0.0 {
-            return;
-        }
-        egui::Area::new(id)
-            .order(Order::Middle)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -20.0 + 90.0 * (1.0 - up)))
-            .interactable(shown)
-            .show(context, |ui| {
-                let palette = palette(ui);
-                let shadow = ui.visuals().popup_shadow;
-                Frame::new()
-                    .fill(palette.surface)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.line))
-                    .shadow(shadow)
-                    .corner_radius(20)
-                    .inner_margin(Margin::symmetric(10, 9))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.set_height(HEIGHT);
-                            self.dock(ui);
-                        });
-                    });
-            });
+        let shown = shown && !nothing && self.marks.is_empty();
+        floating(context, Id::new("dock"), shown, |ui| self.dock(ui));
     }
 
     fn dock(&mut self, ui: &mut Ui) {
@@ -80,7 +86,10 @@ impl App {
         let title = if names.is_empty() { "No wallpaper".into() } else { names.join("  ·  ") };
         let playlist = status.and_then(|status| status.playlist.as_ref());
         let about = match (playlist, status) {
-            (Some(playlist), _) => format!("Slideshow of {}", playlist.count),
+            (Some(playlist), _) => match self.settings.desktop.playing.as_str() {
+                "" => format!("Playlist of {}", playlist.count),
+                name => format!("{name}, one of {}", playlist.count),
+            },
             (None, Some(status)) if status.paused => "Paused".into(),
             _ if names.is_empty() => "Pick one to get started".into(),
             _ => "On your screen".into(),

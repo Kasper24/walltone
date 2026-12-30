@@ -11,7 +11,7 @@ use super::transitions::{self, Frame};
 use super::{icons, App, Page, Selection};
 use crate::api::{self, Http};
 use crate::events::Event;
-use crate::library::Kind;
+use crate::library::{Kind, Wallpaper};
 use crate::theme::color::Color;
 use crate::theme::{Family, Scheme};
 use egui::{
@@ -20,6 +20,7 @@ use egui::{
     WidgetInfo, WidgetType,
 };
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use walltone_protocol::{
     Client, Effect, Preview, Request, Scaling, Source, Transition, TransitionKind,
@@ -75,6 +76,13 @@ impl Viewer {
     /// The one that is missing from the page while it is shown here.
     pub fn away(&self) -> Option<usize> {
         self.index
+    }
+
+    /// Closes without flying anywhere, because there is nothing to go back to.
+    pub fn leave(&mut self) {
+        self.open = false;
+        self.from = None;
+        self.index = None;
     }
 
     /// Where it goes when it is closed.
@@ -137,6 +145,12 @@ impl App {
         self.viewer.index = index;
         self.viewer.open = true;
         self.viewer.played = None;
+        // The arrow keys are for this now.
+        self.jobs.context.memory_mut(|memory| {
+            if let Some(focused) = memory.focused() {
+                memory.surrender_focus(focused);
+            }
+        });
     }
 
     fn sibling_count(&self) -> usize {
@@ -216,7 +230,8 @@ impl App {
     }
 
     fn viewer_keys(&mut self, context: &Context) {
-        let busy = egui::Popup::is_any_open(context) || self.scan.is_some();
+        let busy =
+            egui::Popup::is_any_open(context) || self.scan.is_some() || self.naming.is_some();
         if busy {
             return;
         }
@@ -224,8 +239,14 @@ impl App {
         if pressed(Key::Escape) {
             self.viewer.open = false;
         }
-        if context.wants_keyboard_input() {
+        if super::is_typing(context) {
             return;
+        }
+        if pressed(Key::F) {
+            if let Some(Selection::Local(wallpaper)) = &self.selection {
+                let key = wallpaper.key();
+                self.toggle_favorites(&[key]);
+            }
         }
         if context.memory(|memory| memory.focused().is_none()) {
             if pressed(Key::ArrowRight) {
@@ -306,7 +327,18 @@ impl App {
         sizes.find(|(width, height)| *width > 0 && *height > 0).unwrap_or((1920, 1080))
     }
 
-    fn viewer_title(&self, ui: &mut Ui, stage: Rect, selection: &Selection) {
+    fn viewer_title(&mut self, ui: &mut Ui, stage: Rect, selection: &Selection) {
+        let mut stage = stage;
+        if let Selection::Local(wallpaper) = selection {
+            let place = Rect::from_min_max(
+                pos2(stage.right() - 78.0, stage.top() - 60.0),
+                pos2(stage.right(), stage.top() - 20.0),
+            );
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(layout));
+            self.viewer_buttons(&mut ui, wallpaper);
+            stage.set_right(place.left() - 8.0);
+        }
         let place = Rect::from_min_max(
             pos2(stage.left() + 2.0, stage.top() - 64.0),
             pos2(stage.right(), stage.top() - 10.0),
@@ -322,6 +354,25 @@ impl App {
         }
         if !about.is_empty() {
             ui.add(egui::Label::new(RichText::new(about).weak()).truncate());
+        }
+    }
+
+    fn viewer_buttons(&mut self, ui: &mut Ui, wallpaper: &Arc<Wallpaper>) {
+        let all = std::slice::from_ref(wallpaper);
+        let is_favorite = self.is_favorite(&wallpaper.key());
+        let more = style::icon_button(ui, icons::ELLIPSIS, "More");
+        let menu = self.menu();
+        let chosen = egui::Popup::menu(&more).show(|ui| menu.show(ui, all, is_favorite, false));
+        if let Some(action) = chosen.and_then(|shown| shown.inner) {
+            return self.perform(action, all);
+        }
+        let (icon, about) = if is_favorite {
+            (icons::HEART_FILLED, "Remove from favorites (F)")
+        } else {
+            (icons::HEART, "Add to favorites (F)")
+        };
+        if style::icon_button(ui, icon, about).clicked() {
+            self.toggle_favorites(&[wallpaper.key()]);
         }
     }
 

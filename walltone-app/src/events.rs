@@ -1,6 +1,7 @@
 //! Work in the background, and the results of it.
 
 use crate::api::{self, Provider};
+use crate::drops::Imported;
 use crate::library::{Found, Kind};
 use crate::options::Choice;
 use crate::steam::login::{Account, Step};
@@ -36,6 +37,14 @@ pub enum Event {
     LoggedIn(api::Stop, Result<(Account, Option<String>), api::Problem>),
     KeySaved(&'static str, Result<(), String>),
     Picked(Pick, PathBuf),
+    /// Whether files are being held above the window.
+    #[cfg(target_os = "linux")]
+    Dragging(bool),
+    #[cfg(target_os = "linux")]
+    Dropped(Vec<PathBuf>),
+    Imported(Imported),
+    /// What is in the trash now.
+    Trashed(Result<Vec<PathBuf>, String>),
     Problem(String),
     /// Nothing to report, but something is not busy any more.
     Done,
@@ -50,7 +59,8 @@ pub enum Pick {
     AssetsFolder,
     TemplateSource(usize),
     TemplateDestination(usize),
-    SlideshowFolder,
+    /// For the playlist with this index.
+    PlaylistFolder(usize),
 }
 
 /// Starts work on other threads.

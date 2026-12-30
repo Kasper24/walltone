@@ -119,6 +119,26 @@ impl Wallpaper {
         self.project.as_ref().is_some_and(|project| project.kind == "scene")
     }
 
+    /// Where the workshop has it.
+    pub fn page(&self) -> Option<String> {
+        let is_known = !self.id.is_empty() && self.id.bytes().all(|byte| byte.is_ascii_digit());
+        (self.kind == Kind::Project && is_known)
+            .then(|| format!("https://steamcommunity.com/sharedfiles/filedetails/?id={}", self.id))
+    }
+
+    pub fn can_be_deleted(&self) -> bool {
+        self.kind != Kind::Shader && !self.is_from_steam()
+    }
+
+    /// Whether Steam put it there, and would do so again.
+    pub fn is_from_steam(&self) -> bool {
+        // Other folders only have copies.
+        let mut parents = self.path.ancestors().skip(1).filter_map(Path::file_name);
+        self.kind == Kind::Project
+            && parents.any(|name| name == "workshop")
+            && !self.path.starts_with(crate::paths::downloads())
+    }
+
     /// What it is remembered by. Workshop items can come from several folders.
     pub fn key(&self) -> String {
         match self.kind {
@@ -390,6 +410,19 @@ impl Filter {
         }
         result
     }
+}
+
+/// Moves files to where the system keeps what was deleted.
+pub fn delete(paths: &[PathBuf]) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::new();
+    #[cfg(target_os = "macos")]
+    {
+        // The other way asks for permission to control the Finder.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash.delete_all(paths).map_err(|e| format!("Could not move it to the trash: {e}"))
 }
 
 /// Orders `2` before `10`, and ignores case.

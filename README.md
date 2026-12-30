@@ -27,7 +27,6 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
 - **Transitions and effects:**
   - Fade, wipe, slide, circle, wave, burn, ripple, glitch and more between wallpapers
   - Blur, dim, tint, vignette, grain and colour adjustments
-  - Slideshows of folders
 
 - **Online Sources:**
   - Browse and download from [Pexels](https://pexels.com), [Unsplash](https://unsplash.com), [Pixabay](https://pixabay.com), [Wallhaven](https://wallhaven.cc), and [Wallpaper Engine](https://www.wallpaperengine.io)'s part of the Steam Workshop
@@ -61,8 +60,20 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
   - Wallpaper Engine: volume, FPS, audio, parallax, fullscreen pause, texture clamping
   - Remembered for each wallpaper
 
+- **Playlists:**
+  - Wallpapers that change every few minutes or hours, shuffled or in order, also when the window is closed
+  - Mix pictures, videos, shaders and Wallpaper Engine scenes, or add whole folders
+  - Your favorites are a playlist too
+
 - **Advanced Organization:**
-  - Tag-based filtering, search, and sorting
+  - Favorites, tag-based filtering, search, and sorting
+  - Right-click a wallpaper for everything that can be done with it
+  - Drop files from anywhere onto the window. Images are copied to `Pictures/Walltone`, videos to `Videos/Walltone`, and folders stay where they are
+
+- **Keys:**
+  - Arrows to move, Enter to open a wallpaper and again to set it, Escape to go back
+  - `F` for favorites, `Delete` for the trash, `F5` to look for new files
+  - Ctrl or Shift and a click to select several, `Ctrl+A` for all of them
 
 - **A Picture of Every Wallpaper:**
   - Saves what you set as a PNG wherever you want, also for videos, shaders and Wallpaper Engine

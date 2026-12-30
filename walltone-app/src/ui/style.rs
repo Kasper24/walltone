@@ -336,6 +336,22 @@ pub fn icon_button(ui: &mut Ui, icon: &str, about: &str) -> Response {
     response.on_hover_text(about)
 }
 
+/// Stays on until it is clicked again.
+pub fn toggle_button(ui: &mut Ui, on: bool, icon: &str, about: &str) -> Response {
+    let palette = palette(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, about));
+    let hover = ease(ui, response.id, response.hovered(), 0.12);
+    let (fill, color) = match on {
+        true => (mix(palette.primary, palette.accent, 0.45 * hover), palette.on_primary),
+        false => (mix(palette.button, palette.hovered, hover), palette.text),
+    };
+    ui.painter().rect_filled(rect, 12, fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icon_font(16.0), color);
+    focus_ring(ui, &response, rect, 12);
+    response.on_hover_text(about)
+}
+
 /// The same at a certain place, for on top of pictures.
 pub fn icon_button_at(ui: &Ui, rect: Rect, id: Id, icon: &str, about: &str) -> Response {
     let response = ui.interact(rect, id, Sense::click());
@@ -534,6 +550,12 @@ fn tabs<T: PartialEq + Copy>(
     }
     if let Some(chosen) = options.iter().position(|(value, ..)| value == current) {
         let target = rects[chosen];
+        // It may be one of those that need scrolling.
+        let known = ui.data(|data| data.get_temp(id.with("chosen")));
+        if width.is_none() && known != Some(chosen) {
+            ui.data_mut(|data| data.insert_temp(id.with("chosen"), chosen));
+            ui.scroll_to_rect(target, None);
+        }
         let slide = |name: &str, to: f32| {
             ui.ctx().animate_value_with_time(id.with(name), to - area.left(), 0.16) + area.left()
         };

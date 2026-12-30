@@ -6,6 +6,7 @@
 mod api;
 mod apply;
 mod autostart;
+mod drops;
 mod engine;
 mod events;
 mod keys;
@@ -51,11 +52,13 @@ fn main() -> ExitCode {
     let (store, settings, problem) = Store::open(settings::default_path());
     match arguments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => {}
-        ["restore"] => {
-            return match apply::restore(&settings) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => fail(&error),
-            }
+        ["restore"] => return finish(apply::restore(&settings)),
+        // The daemon asks for these two while a playlist is running.
+        ["show-scene", folder, outputs @ ..] => {
+            return finish(apply::show_scene(&settings, folder.as_ref(), &owned(outputs)));
+        }
+        ["end-scenes", outputs @ ..] => {
+            return finish(apply::end_scenes(&settings, &owned(outputs)));
         }
         ["-h" | "--help"] => {
             println!("{HELP}");
@@ -73,8 +76,6 @@ fn main() -> ExitCode {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Walltone")
         .with_app_id("walltone-app")
-        // Unused, and only gets in the way of other parts of Windows.
-        .with_drag_and_drop(false)
         .with_inner_size([1320.0, 860.0])
         .with_min_inner_size([820.0, 520.0]);
     let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
@@ -95,6 +96,8 @@ fn main() -> ExitCode {
             if let Some(problem) = problem {
                 app.toast(true, problem);
             }
+            #[cfg(target_os = "linux")]
+            app.listen_for_drops(creation);
             Ok(Box::new(Window(app)))
         }),
     );
@@ -108,6 +111,14 @@ fn main() -> ExitCode {
             fail(&error)
         }
     }
+}
+
+fn owned(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(ToString::to_string).collect()
+}
+
+fn finish(result: Result<(), String>) -> ExitCode {
+    result.map_or_else(|error| fail(&error), |()| ExitCode::SUCCESS)
 }
 
 fn fail(error: &str) -> ExitCode {

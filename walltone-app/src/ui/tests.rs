@@ -157,7 +157,7 @@ fn every_page_can_be_drawn() {
             window.harness.state_mut().page = Page::Discover(provider);
             window.wait_for("Get a key");
         }
-        window.click("Slideshow");
+        window.click("Playlists");
         window.wait_for("Change every");
         window.click("Settings");
         window.wait_for("Accounts");
@@ -636,4 +636,202 @@ fn colors_can_be_typed() {
     window.harness.run_steps(2);
     let expected = Effect::Tint { color: "#ff0011".into(), amount: 0.5 };
     assert_eq!(window.harness.state().look.effects, [expected]);
+}
+
+#[cfg(unix)]
+fn favorites(window: &Window) -> Vec<String> {
+    let all = &window.harness.state().settings.desktop.favorites;
+    all.iter().map(|path| Path::new(path).file_stem().unwrap().to_str().unwrap().into()).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn favorites_with_the_mouse_and_the_keys() {
+    let mut window = Window::open("favorites", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.wait_for("Forest");
+    window.harness.run_steps(3);
+    // The heart is there as soon as the mouse is above the picture.
+    window.harness.get_by_label("Forest").hover();
+    window.harness.run_steps(3);
+    window.click("Add to favorites (F)");
+    assert_eq!(favorites(&window), ["Forest"]);
+
+    window.harness.get_by_label("Ocean").hover();
+    window.harness.run_steps(3);
+    window.harness.key_press(Key::F);
+    window.harness.run_steps(2);
+    assert_eq!(favorites(&window), ["Forest", "Ocean"]);
+
+    window.click("Only show favorites");
+    window.harness.run_steps(2);
+    assert!(window.has("Forest") && !window.has("Desert"));
+    window.wait_for("2 of 3");
+    window.click("Show all wallpapers");
+    window.harness.run_steps(2);
+    assert!(window.has("Desert"));
+
+    // It is only a letter while somebody types.
+    let search = window.harness.get_by_role(egui::accesskit::Role::TextInput);
+    search.focus();
+    window.harness.step();
+    window.harness.get_by_label("Desert").hover();
+    window.harness.key_press(Key::F);
+    window.harness.run_steps(2);
+    assert_eq!(favorites(&window), ["Forest", "Ocean"]);
+
+    // Also when it is open.
+    window.click("Ocean");
+    window.wait_for("Set wallpaper");
+    window.harness.key_press(Key::F);
+    window.harness.run_steps(2);
+    assert_eq!(favorites(&window), ["Forest"]);
+    window.wait("saving", |harness| !harness.state().settings.desktop.favorites.is_empty());
+    window.harness.run_steps(3);
+    assert_eq!(window.saved()["desktop"]["favorites"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn walking_through_the_grid() {
+    let mut window = Window::open("walking", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.wait_for("Forest");
+    window.harness.run_steps(2);
+    let focused = |window: &Window| {
+        let nodes = window.harness.root().children_recursive();
+        let mut focused = nodes.filter(|node| node.accesskit_node().is_focused());
+        focused.find_map(|node| node.accesskit_node().label())
+    };
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        window.harness.key_press(Key::ArrowRight);
+        window.harness.run_steps(3);
+        seen.push(focused(&window).expect("a wallpaper"));
+    }
+    let mut sorted = seen.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["Desert", "Forest", "Ocean"]);
+    window.harness.key_press(Key::Home);
+    window.harness.run_steps(3);
+    assert_eq!(focused(&window).as_ref(), Some(&seen[0]));
+    window.harness.key_press(Key::Space);
+    window.wait_for("Set wallpaper");
+    // From here on they go from one wallpaper to the next.
+    window.harness.run_steps(3);
+    window.harness.key_press(Key::ArrowRight);
+    window.harness.run_steps(3);
+    let shown = window.harness.state().selection.clone();
+    assert!(matches!(shown, Some(Selection::Local(w)) if w.name == seen[1]));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_playlist_of_several() {
+    let mut window = Window::open("playlists", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.wait_for("Forest");
+    window.harness.run_steps(3);
+    let command = egui::Modifiers::COMMAND;
+    for name in ["Forest", "Desert"] {
+        window.harness.get_by_label(name).click_modifiers(command);
+        window.harness.run_steps(3);
+    }
+    window.wait_for("2 selected");
+    window.click("Add to playlist");
+    window.click(&format!("{}   New playlist…", icons::PLUS));
+    window.wait_for("New playlist");
+    window.harness.run_steps(3);
+    let name = |window: &Window, text: &str| {
+        let fields = window.harness.query_all_by_role(egui::accesskit::Role::TextInput);
+        fields.last().unwrap().type_text(text);
+    };
+    name(&window, "Evening");
+    window.harness.run_steps(2);
+    window.harness.key_press(Key::Enter);
+    window.harness.run_steps(3);
+    let playlists = |window: &Window| window.harness.state().settings.desktop.playlists.clone();
+    assert_eq!(playlists(&window).len(), 1);
+    assert_eq!(
+        (playlists(&window)[0].name.as_str(), playlists(&window)[0].items.len()),
+        ("Evening", 2)
+    );
+    assert!(!window.has("2 selected"));
+
+    // One more, with the other mouse button.
+    window.harness.get_by_label("Ocean").click_secondary();
+    window.harness.run_steps(3);
+    let entry = format!("{}   Add to playlist", icons::LIST_PLUS);
+    window.harness.get_by_label_contains(&entry).click();
+    window.harness.run_steps(3);
+    window.click(&format!("{}   Evening", icons::LIST_MUSIC));
+    assert_eq!(playlists(&window)[0].items.len(), 3);
+
+    window.click("Playlists");
+    window.wait_for("3 wallpapers");
+    window.click("Favorites");
+    window.wait_for("Nothing in here yet");
+    window.click("Evening");
+    window.wait_for("Change every");
+    window.wait_for("3 wallpapers");
+    window.harness.get_all_by_label("Forest").last().unwrap().hover();
+    window.harness.run_steps(3);
+    window.click("Remove from this playlist");
+    window.harness.run_steps(2);
+    assert_eq!(playlists(&window)[0].items.len(), 2);
+
+    // Two with the same name could not be told apart.
+    window.click("New playlist");
+    window.harness.run_steps(3);
+    name(&window, "evening");
+    window.harness.run_steps(2);
+    window.click("Create");
+    window.harness.run_steps(3);
+    assert_eq!(playlists(&window)[1].name, "evening 2");
+    window.click("Delete this playlist");
+    window.harness.run_steps(3);
+    assert_eq!(playlists(&window).len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn moving_to_the_trash() {
+    let mut window = Window::open("trash", |settings, folder| {
+        settings.wallpaper_sources.image_folders = vec![pictures(folder)];
+    });
+    window.wait_for("Forest");
+    window.harness.run_steps(3);
+    window.harness.get_by_label("Forest").click_secondary();
+    window.harness.run_steps(3);
+    let entry = format!("{}   Move to trash", icons::TRASH_2);
+    window.harness.get_by_label_contains(&entry).click();
+    window.wait_for("Moved to the trash.");
+    window.harness.run_steps(2);
+    assert!(!window.has("Forest") && window.has("Ocean"));
+    let folder = root().join("trash/pictures");
+    assert!(!folder.join("Forest.png").exists() && folder.join("Ocean.png").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn files_from_elsewhere() {
+    let mut window = Window::open("dropped", |_, folder| {
+        pictures(folder);
+    });
+    window.wait_for("No images yet");
+    let folder = root().join("dropped/pictures");
+    let input = window.harness.input_mut();
+    input.hovered_files.push(egui::HoveredFile::default());
+    window.harness.run_steps(2);
+    let input = window.harness.input_mut();
+    input.hovered_files.clear();
+    let file = egui::DroppedFile { path: Some(folder.clone()), ..Default::default() };
+    input.dropped_files.push(file);
+    window.wait_for("The folder is part of your library now.");
+    window.wait_for("Ocean");
+    let sources = &window.harness.state().settings.wallpaper_sources;
+    assert_eq!(sources.image_folders, [folder.to_str().unwrap()]);
 }

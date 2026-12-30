@@ -332,11 +332,18 @@ impl App {
         let path = path.to_string_lossy().into_owned();
         let sources = &mut self.settings.wallpaper_sources;
         let templates = &mut self.settings.theme_output.templates;
+        if let Pick::PlaylistFolder(index) = pick {
+            let playlist = self.settings.desktop.playlists.get_mut(index);
+            if let Some(playlist) = playlist.filter(|playlist| !playlist.folders.contains(&path)) {
+                playlist.folders.push(path);
+            }
+            return;
+        }
         let list = match pick {
             Pick::ImageFolder => &mut sources.image_folders,
             Pick::VideoFolder => &mut sources.video_folders,
             Pick::ProjectFolder => &mut sources.wallpaper_engine_folders,
-            Pick::SlideshowFolder => self.slideshow.folders.get_or_insert_default(),
+            Pick::PlaylistFolder(_) => return,
             Pick::AssetsFolder => {
                 sources.wallpaper_engine_assets_folder = path;
                 return;

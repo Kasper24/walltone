@@ -7,8 +7,8 @@ use super::style::{self, palette, Palette};
 use crate::settings::{Arrangement, ThumbnailSize};
 use egui::epaint::RectShape;
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, TextStyle,
-    Ui, Vec2, WidgetInfo, WidgetType,
+    pos2, vec2, Align2, Color32, CornerRadius, EventFilter, Key, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, TextStyle, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 pub const CORNER: u8 = 14;
@@ -31,6 +31,9 @@ pub struct Card<'a> {
     pub owned: bool,
     /// While it is being downloaded, and how much of it has arrived, if that is known.
     pub arriving: Option<Option<f32>>,
+    /// Whether somebody likes it. Only for what is on this computer.
+    pub favorite: Option<bool>,
+    pub marked: bool,
 }
 
 #[derive(Default)]
@@ -39,6 +42,10 @@ pub struct Clicked {
     pub selected: Option<(usize, Rect)>,
     /// The button for using it right away.
     pub activated: Option<usize>,
+    pub favorite: Option<usize>,
+    pub marked: Option<usize>,
+    /// The one that keys are for: the one that has the focus, or is pointed at.
+    pub at: Option<usize>,
     /// Where the one that is away belongs, if that can be seen.
     pub home: Option<Rect>,
     /// The end can be seen, so more would be useful.
@@ -93,6 +100,37 @@ impl Plan {
         from.min(self.count)..to.min(self.count)
     }
 
+    /// The one next to another. Up and down it is the closest one, because not all
+    /// of them have the same size.
+    fn neighbor(&self, index: usize, key: Key) -> Option<usize> {
+        let last = self.count.checked_sub(1)?;
+        let place = self.place(index.min(last));
+        let (per_band, _) = self.band();
+        let nearby = index.saturating_sub(3 * per_band)..(index + 3 * per_band).min(self.count);
+        let distance = |other: Rect| {
+            let down = other.center().y - place.center().y;
+            let across = (other.left() - place.left()).abs();
+            (down.abs() * 4.0 + across) as i32
+        };
+        let closest = |is_there: &dyn Fn(Rect) -> bool| {
+            let there = nearby.clone().filter(|other| is_there(self.place(*other)));
+            there.min_by_key(|other| distance(self.place(*other)))
+        };
+        match key {
+            Key::ArrowLeft => index.checked_sub(1),
+            Key::ArrowRight => (index < last).then_some(index + 1),
+            Key::ArrowUp => closest(&|other| other.bottom() <= place.top()),
+            Key::ArrowDown => {
+                // There may be nothing below the end of a row that is not full.
+                closest(&|other| other.top() >= place.bottom())
+                    .or_else(|| (place.top() < self.place(last).top()).then_some(last))
+            }
+            Key::Home => Some(0),
+            Key::End => Some(last),
+            _ => None,
+        }
+    }
+
     fn place(&self, index: usize) -> Rect {
         let (per_band, height) = self.band();
         let (band, index) = (index / per_band, index % per_band);
@@ -124,6 +162,8 @@ pub struct Options {
     pub away: Option<usize>,
     /// For previews from the workshop, which are small squares. Most of them move.
     pub squares: bool,
+    /// While some are marked, clicking marks more instead of opening them.
+    pub marking: bool,
 }
 
 pub fn show<'a>(
@@ -133,6 +173,7 @@ pub fn show<'a>(
     options: Options,
     count: usize,
     card: impl Fn(usize) -> Card<'a>,
+    mut menu: impl FnMut(&mut Ui, usize),
 ) -> Clicked {
     let (minimum, resolution) = match options.size {
         ThumbnailSize::Small => (150.0, 320),
@@ -152,10 +193,13 @@ pub fn show<'a>(
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show_viewport(ui, |ui, visible| {
         ui.set_height(plan.height() + END);
         let origin = ui.min_rect().min.to_vec2();
+        let focused = walk(ui, &plan, visible, options.away.is_none());
         // A little more than fits, so that it is there before one gets to it.
         let indices = plan.visible(visible.top() - 120.0, visible.bottom() + 320.0);
         clicked.at_end = indices.end >= count;
-        for index in indices {
+        // The one with the focus would lose it if it was not there.
+        let far = focused.filter(|focused| !indices.contains(focused));
+        for index in indices.chain(far) {
             let rect = plan.place(index).translate(origin);
             let large = rect.width() > plan.tile.x * 1.5;
             let resolution = if large { 640 } else { resolution };
@@ -163,20 +207,70 @@ pub fn show<'a>(
             if hidden && ui.clip_rect().contains_rect(rect.shrink(rect.height() * 0.4)) {
                 clicked.home = Some(rect);
             }
-            let (selected, activated) =
-                show_card(ui, pictures, (index, resolution), rect, hidden, options, &card(index));
-            if selected {
-                clicked.selected = Some((index, rect));
+            let card = card(index);
+            let (response, pressed) =
+                show_card(ui, pictures, (index, resolution), rect, hidden, options, &card);
+            match pressed {
+                Some(Pressed::Card) => clicked.selected = Some((index, rect)),
+                Some(Pressed::Set) => clicked.activated = Some(index),
+                Some(Pressed::Heart) => clicked.favorite = Some(index),
+                Some(Pressed::Mark) => clicked.marked = Some(index),
+                None => {}
             }
-            if activated {
-                clicked.activated = Some(index);
+            if focused == Some(index) || (focused.is_none() && response.hovered()) {
+                clicked.at = Some(index);
+            }
+            if !hidden {
+                response.context_menu(|ui| menu(ui, index));
             }
         }
     });
     clicked
 }
 
-/// Tells whether the picture and its button were clicked.
+/// Moves the focus with the arrow keys. Returns which one has it.
+fn walk(ui: &Ui, plan: &Plan, visible: Rect, enabled: bool) -> Option<usize> {
+    let context = ui.ctx();
+    let id_of = |index: usize| ui.id().with(("card", index));
+    let last = ui.id().with("last");
+    let known = context.data(|data| data.get_temp::<usize>(last)).filter(|i| *i < plan.count);
+    let focus = context.memory(egui::Memory::focused);
+    let focused = known.filter(|index| focus == Some(id_of(*index)));
+    // Something else may have use for them.
+    if !enabled || (focus.is_some() && focused.is_none()) || egui::Popup::is_any_open(context) {
+        return focused;
+    }
+    let keys = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End];
+    let pressed = |input: &mut egui::InputState| {
+        keys.into_iter().find(|key| input.consume_key(egui::Modifiers::NONE, *key))
+    };
+    let Some(key) = context.input_mut(pressed).filter(|_| plan.count > 0) else { return focused };
+    let is_visible = |index: &usize| visible.contains_rect(plan.place(*index).shrink(8.0));
+    let next = match known.filter(|index| focused.is_some() || is_visible(index)) {
+        Some(known) => plan.neighbor(known, key).unwrap_or(known),
+        // Begins with what can be seen.
+        None if matches!(key, Key::Home | Key::End) => plan.neighbor(0, key).unwrap_or(0),
+        None => plan.visible(visible.top(), visible.bottom()).find(is_visible).unwrap_or(0),
+    };
+    let place = plan.place(next).translate(ui.min_rect().min.to_vec2());
+    ui.scroll_to_rect(place.expand(40.0), None);
+    context.data_mut(|data| data.insert_temp(last, next));
+    context.memory_mut(|memory| {
+        // It has ideas of its own about where to go.
+        memory.move_focus(egui::FocusDirection::None);
+        memory.request_focus(id_of(next));
+    });
+    Some(next)
+}
+
+enum Pressed {
+    Card,
+    Set,
+    Heart,
+    Mark,
+}
+
+/// Tells what of it was clicked.
 fn show_card(
     ui: &mut Ui,
     pictures: &mut Pictures,
@@ -185,17 +279,33 @@ fn show_card(
     hidden: bool,
     options: Options,
     card: &Card<'_>,
-) -> (bool, bool) {
+) -> (Response, Option<Pressed>) {
     let light = style::on_picture(ui.ctx());
     let id = ui.id().with(("card", index));
     let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, card.name));
+    response.widget_info(|| {
+        if options.marking {
+            WidgetInfo::selected(WidgetType::Checkbox, true, card.marked, card.name)
+        } else {
+            WidgetInfo::labeled(WidgetType::Button, true, card.name)
+        }
+    });
     if response.gained_focus() {
         ui.scroll_to_rect(rect.expand(40.0), None);
+        let last = ui.id().with("last");
+        ui.data_mut(|data| data.insert_temp(last, index));
+    }
+    if response.has_focus() {
+        let ours = EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, ours));
     }
     if hidden {
         ui.painter().rect_filled(rect, CORNER, palette(ui).button);
-        return (false, false);
+        return (response, None);
     }
     // Buttons on top of it take the pointer away, but it still is hovered.
     let hovered = ui.rect_contains_pointer(rect) && ui.is_enabled();
@@ -236,7 +346,47 @@ fn show_card(
         arriving(ui, rect, share, light.accent);
     }
 
-    let mut activated = false;
+    let mut pressed = response.clicked().then_some(Pressed::Card);
+    let near = hovered || response.has_focus();
+    if let Some(on) = card.favorite.filter(|on| (*on || near) && !options.marking) {
+        let middle = rect.right_top() + vec2(-26.0, 26.0);
+        let place = Rect::from_center_size(middle, vec2(32.0, 32.0));
+        let about = if on { "Remove from favorites (F)" } else { "Add to favorites (F)" };
+        if near {
+            let icon = if on { icons::HEART_FILLED } else { icons::HEART };
+            if style::icon_button_at(ui, place, id.with("heart"), icon, about).clicked() {
+                pressed = Some(Pressed::Heart);
+            }
+        } else {
+            // Only says so, for as long as nobody is there to click it.
+            let font = style::icon_font(16.0);
+            painter.circle_filled(middle, 14.0, Color32::from_black_alpha(120));
+            painter.text(middle, Align2::CENTER_CENTER, icons::HEART_FILLED, font, Color32::WHITE);
+        }
+        if hovered && rect.width() > 200.0 {
+            let place = place.translate(vec2(-38.0, 0.0));
+            let icon = icons::SQUARE_CHECK_BIG;
+            let button = style::icon_button_at(ui, place, id.with("mark"), icon, "Select");
+            if button.clicked() {
+                pressed = Some(Pressed::Mark);
+            }
+        }
+    }
+    if options.marking {
+        let middle = rect.right_top() + vec2(-24.0, 24.0);
+        if card.marked {
+            painter.rect_filled(rect, CORNER, light.accent.gamma_multiply(0.22));
+            let ring = Stroke::new(3.0_f32, light.accent);
+            painter.rect_stroke(rect, CORNER, ring, StrokeKind::Inside);
+            painter.circle_filled(middle, 12.0, light.accent);
+            let (place, font) = (Align2::CENTER_CENTER, style::icon_font(14.0));
+            painter.text(middle, place, icons::CHECK, font, light.on_accent);
+        } else {
+            painter.circle_filled(middle, 12.0, Color32::from_black_alpha(110));
+            painter.circle_stroke(middle, 11.0, Stroke::new(1.5_f32, Color32::WHITE));
+        }
+    }
+
     if hover > 0.0 {
         let size = 36.0;
         let place = rect.max - vec2(size + 10.0, size + 10.0);
@@ -252,15 +402,17 @@ fn show_card(
             let note = style::short_text(ui, &card.note, style::font(12.0), color, width);
             painter.galley(pos2(base.x, base.y + 3.0), note, color);
         }
-        if hovered && rect.width() > 130.0 && card.arriving.is_none() {
+        if hovered && rect.width() > 130.0 && card.arriving.is_none() && !options.marking {
             let about = "Set as wallpaper";
             let response =
                 style::icon_button_at(ui, button, id.with("set"), icons::WALLPAPER, about);
-            activated = response.clicked();
+            if response.clicked() {
+                pressed = Some(Pressed::Set);
+            }
         }
     }
     style::focus_ring(ui, &response, rect, CORNER);
-    (response.clicked() && !activated, activated)
+    (response, pressed)
 }
 
 /// Dims a picture that is still on its way, with a bar for how much of it is there.
@@ -403,6 +555,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_one_can_be_reached_with_the_keys() {
+        for (width, count, mosaic) in
+            [(200.0, 7, false), (800.0, 23, false), (1200.0, 31, true), (2400.0, 50, true)]
+        {
+            let plan = Plan::new(width, 235.0, count, mosaic, WIDE);
+            let steps = |key: Key, mut at: usize| {
+                let mut steps = 0;
+                while let Some(next) = plan.neighbor(at, key) {
+                    let (from, to) = (plan.place(at), plan.place(next));
+                    match key {
+                        Key::ArrowDown => assert!(to.bottom() > from.bottom()),
+                        Key::ArrowUp => assert!(to.bottom() <= from.top()),
+                        _ => {}
+                    }
+                    (at, steps) = (next, steps + 1);
+                    assert!(steps <= count);
+                }
+                (at, steps)
+            };
+            assert_eq!(steps(Key::ArrowRight, 0), (count - 1, count - 1));
+            assert_eq!(steps(Key::ArrowLeft, count - 1), (0, count - 1));
+            for index in 0..count {
+                let last = plan.place(count - 1);
+                assert!(plan.place(steps(Key::ArrowDown, index).0).bottom() >= last.top());
+                assert_eq!(plan.place(steps(Key::ArrowUp, index).0).top(), 0.0);
+            }
+            assert_eq!(plan.neighbor(0, Key::End), Some(count - 1));
+        }
+        assert_eq!(Plan::new(800.0, 235.0, 0, true, WIDE).neighbor(0, Key::ArrowDown), None);
     }
 
     #[test]

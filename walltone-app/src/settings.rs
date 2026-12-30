@@ -136,6 +136,38 @@ pub struct Desktop {
     pub arrangement: Arrangement,
     /// How single wallpapers were set up, by [`crate::library::Wallpaper::key`].
     pub looks: BTreeMap<String, Look>,
+    /// Keys of wallpapers, with the latest at the end.
+    pub favorites: Vec<String>,
+    pub playlists: Vec<Playlist>,
+    /// For the playlists that are always there.
+    pub timing: Timing,
+    /// The name of the playlist that was started last.
+    pub playing: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Playlist {
+    pub name: String,
+    /// Keys of wallpapers.
+    pub items: Vec<String>,
+    /// Everything in these belongs to it as well.
+    pub folders: Vec<String>,
+    pub timing: Timing,
+}
+
+/// When a playlist goes on, and with what.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Timing {
+    pub minutes: f64,
+    pub shuffle: bool,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self { minutes: 30.0, shuffle: true }
+    }
 }
 
 /// How a page full of wallpapers looks.
