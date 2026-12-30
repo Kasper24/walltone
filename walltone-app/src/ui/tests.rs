@@ -578,7 +578,9 @@ fn options_of_a_scene() {
     for (name, volume, speed) in [("Forest", 30, 1.0), ("Page", 100, 2.0)] {
         window.harness.key_press(Key::ArrowRight);
         window.harness.run_steps(3);
-        window.wait_for("Screen");
+        // The tab stays until it is known that there is nothing to change.
+        window.wait("no options", |harness| !harness.state().has_options(true));
+        window.harness.run_steps(2);
         let state = window.harness.state();
         assert_eq!(state.selection.as_ref().unwrap().name(), name);
         assert!(state.look.own.is_empty() && !state.has_options(false));
