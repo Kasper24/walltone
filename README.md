@@ -250,7 +250,7 @@ Change the version in `Cargo.toml`, commit, and push a tag with the same version
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-GitHub then builds all packages and publishes them. Every pull request builds them as well, as artifacts of its CI run.
+GitHub then builds all packages and publishes them. Pull requests only run the tests, so try the packages first: run the `Packages` workflow by hand, on the `Actions` page or with `gh workflow run packages.yml`.
 
 ### 🛠️ Built With
 

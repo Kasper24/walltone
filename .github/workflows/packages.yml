@@ -1,8 +1,10 @@
 name: Packages
 
-# Used by the other workflows. The files end up in an artifact per system.
+# Takes long, so it only runs for a release, or by hand before one. The files end
+# up in an artifact per system.
 on:
   workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -58,3 +60,27 @@ jobs:
           path: dist/*
           if-no-files-found: error
           compression-level: 0
+
+  nix:
+    name: Nix package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: nix build --print-build-logs .#walltone
+      - run: nix develop --command cargo --version
+
+  arch:
+    name: Arch package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # It would build what is on the main branch.
+      - name: Point the package at this commit
+        run: sed -i "s|git+\$url.git|&#commit=$GITHUB_SHA|" packaging/arch/PKGBUILD
+      - uses: heyhusen/archlinux-package-action@v3.0.1
+        with:
+          path: packaging/arch
+          srcinfo: true
+          namcap: true
+          aur: true
