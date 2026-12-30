@@ -20,7 +20,7 @@ jobs:
       - name: Build .deb package
         run: npm run make -- --targets=@electron-forge/maker-deb
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: out/make/deb/*/*.deb
 
@@ -39,7 +39,7 @@ jobs:
       - name: Build .rpm package
         run: npm run make -- --targets=@electron-forge/maker-rpm
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: out/make/rpm/*/*.rpm
 
@@ -58,6 +58,6 @@ jobs:
       - name: Build .zip package
         run: npm run make -- --targets=@electron-forge/maker-zip
       - name: Upload Release Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: out/make/zip/linux/*.zip
