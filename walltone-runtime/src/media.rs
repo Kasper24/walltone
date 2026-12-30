@@ -374,7 +374,8 @@ mod tests {
             std::fs::write(folder.join("project.json"), text).unwrap();
         }
         let text = |path: &str| dir.join(path).to_str().unwrap().to_string();
-        let mut expected = vec![text("1/clip.mp4")];
+        let clip = dir.join("1").join("clip.mp4");
+        let mut expected = vec![clip.to_str().unwrap().to_string()];
         if cfg!(target_os = "linux") {
             expected.push(text("2"));
         }
