@@ -277,6 +277,9 @@ GitHub then builds all packages and publishes them. Pull requests only run the t
 
 Contributions and feedback are welcome!
 Open an issue or pull request, or join the discussion.
+The [roadmap](ROADMAP.md) has what is missing and ideas for later.
+
+The earlier Electron app is kept in the branch [`legacy-electron`](https://github.com/Kasper24/walltone/tree/legacy-electron).
 
 ---
 
