@@ -62,17 +62,21 @@ impl Selection {
     }
 }
 
+pub fn kind_of(item: &api::Item) -> Kind {
+    match item.kind {
+        api::Kind::Image => Kind::Image,
+        api::Kind::Video => Kind::Video,
+        api::Kind::Workshop => Kind::Project,
+    }
+}
+
 /// A downloaded wallpaper, or one that still can be.
 pub fn from_item(item: &api::Item, path: &Path) -> Result<Wallpaper, String> {
     let mut wallpaper = match item.kind {
         api::Kind::Workshop if path.is_dir() => Wallpaper::from_project(path)?,
         _ => Wallpaper::from_file(path),
     };
-    wallpaper.kind = match item.kind {
-        api::Kind::Image => Kind::Image,
-        api::Kind::Video => Kind::Video,
-        api::Kind::Workshop => Kind::Project,
-    };
+    wallpaper.kind = kind_of(item);
     wallpaper.id.clone_from(&item.id);
     wallpaper.name.clone_from(&item.name);
     Ok(wallpaper)
@@ -100,21 +104,20 @@ impl App {
 
     /// The same wallpaper in the library, if it came here before.
     pub fn owned(&self, item: &api::Item) -> Option<&Arc<Wallpaper>> {
-        let projects = self.shelves.get(&Kind::Project)?;
-        projects.find(&item.id).filter(|_| item.kind == api::Kind::Workshop)
+        self.shelves.get(&kind_of(item))?.find_item(item)
     }
 
     pub fn download(&mut self, item: &Arc<api::Item>, then: Then) {
         if self.downloads.contains_key(&item.id) {
             return;
         }
+        if let Some(wallpaper) = self.owned(item).filter(|w| w.path.exists()).cloned() {
+            return match then {
+                Then::Show => self.show_local(wallpaper.as_ref().clone()),
+                Then::Nothing => self.toast(false, "It is in your library already."),
+            };
+        }
         if item.kind == api::Kind::Workshop {
-            if let Some(wallpaper) = self.owned(item).cloned() {
-                return match then {
-                    Then::Show => self.show_local(wallpaper.as_ref().clone()),
-                    Then::Nothing => self.toast(false, "It is in your library already."),
-                };
-            }
             let request = SteamRequest { item: item.clone(), then };
             let account = self.account();
             // Until the password store was asked, nobody knows.
@@ -134,8 +137,9 @@ impl App {
         }
         self.start_download(item, then, {
             let http = self.http.clone();
+            let folder = crate::drops::folder(kind_of(item), &self.settings.desktop.save_to);
             move |item, stop, progress| {
-                http.download(item, &crate::paths::downloads(), stop, |received, expected| {
+                http.download(item, &folder, stop, |received, expected| {
                     progress(expected.map(|all| received as f32 / all.max(1) as f32));
                 })
             }
@@ -179,17 +183,19 @@ impl App {
                 return self.log_in(Some(SteamRequest { item, then }));
             }
         };
-        let from_workshop = item.kind == api::Kind::Workshop;
-        if from_workshop {
-            self.scan(Kind::Project);
+        let kind = kind_of(&item);
+        if let Some(folder) = path.parent().filter(|_| kind != Kind::Project) {
+            self.add_source(kind, folder);
         }
+        self.scan(kind);
         match (from_item(&item, &path), then) {
             (Ok(wallpaper), Then::Show) => self.show_local(wallpaper),
-            (Ok(_), Then::Nothing) if from_workshop => {
+            (Ok(_), Then::Nothing) if kind == Kind::Project => {
                 self.toast(false, format!("{} is in your library now.", item.name));
             }
             (Ok(_), Then::Nothing) => {
-                self.toast(false, format!("Saved to {}", path.display()));
+                let folder = crate::library::short_path(path.parent().unwrap_or(&path));
+                self.toast(false, format!("In your library now, and saved to {folder}."));
             }
             (Err(error), _) => self.toast(true, error),
         }

@@ -63,8 +63,11 @@ impl Wallpaper {
             if VIDEO_EXTENSIONS.contains(&extension.as_str()) { Kind::Video } else { Kind::Image };
         Self {
             kind,
-            id: name.clone(),
-            name,
+            name: match download_tag(&name) {
+                Some((title, _)) if !title.is_empty() => title.into(),
+                _ => name.clone(),
+            },
+            id: name,
             path: path.into(),
             preview: path.into(),
             added: added(path),
@@ -204,6 +207,18 @@ impl Wallpaper {
     }
 }
 
+/// Splits the name of a file that was downloaded from one of the sites into its title,
+/// which can be empty, and what tells it apart from all others.
+pub fn download_tag(stem: &str) -> Option<(&str, &str)> {
+    let (title, tag) = match stem.strip_suffix(')').and_then(|stem| stem.rsplit_once(" (")) {
+        Some(parts) => parts,
+        None => ("", stem),
+    };
+    let (site, id) = tag.split_once('-')?;
+    let known = ["pexels", "pixabay", "unsplash", "wallhaven"].contains(&site) && !id.is_empty();
+    known.then_some((title, tag))
+}
+
 /// Joins a path from a downloaded file, unless that would leave the folder.
 fn inside(folder: &Path, file: &str) -> Option<PathBuf> {
     let file = Path::new(file);
@@ -234,37 +249,10 @@ pub struct Found {
 }
 
 /// Where Steam and this program put what comes from the workshop, if it is there.
-pub fn workshop_folders() -> Vec<PathBuf> {
-    let mut roots = vec![crate::paths::downloads()];
-    for steam in steam_folders() {
-        // There can be more on other disks.
-        let list = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
-        roots.extend(steam_libraries(&list.unwrap_or_default()));
-        roots.push(steam);
-    }
-    let folders = roots
-        .into_iter()
-        .map(|root| root.join("steamapps/workshop/content").join(crate::api::APP_ID));
-    folders.filter(|folder| folder.is_dir()).collect()
-}
-
-fn steam_folders() -> Vec<PathBuf> {
-    if cfg!(windows) {
-        let programs = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
-        return programs.into_iter().map(|programs| programs.join("Steam")).collect();
-    }
-    let flatpak = ".var/app/com.valvesoftware.Steam/.local/share/Steam";
-    let data = dirs::data_dir().map(|data| data.join("Steam"));
-    data.into_iter().chain(dirs::home_dir().map(|home| home.join(flatpak))).collect()
-}
-
-/// The folders in Steam's list of them, which has a line `"path" "/a/b"` for each.
-fn steam_libraries(list: &str) -> Vec<PathBuf> {
-    let path = |line: &str| {
-        let path = line.trim().strip_prefix("\"path\"")?.trim();
-        Some(path.strip_prefix('"')?.strip_suffix('"')?.replace("\\\\", "\\").into())
-    };
-    list.lines().filter_map(path).collect()
+pub fn workshop_folders(steam: &crate::steam_here::Steam) -> Vec<PathBuf> {
+    let own = crate::paths::downloads().join("steamapps/workshop/content").join(crate::api::APP_ID);
+    let own = Some(own).filter(|folder| folder.is_dir());
+    own.into_iter().chain(steam.workshop.iter().cloned()).collect()
 }
 
 /// Searches the folders for one kind of wallpaper. Those from the workshop are in
@@ -301,6 +289,15 @@ pub fn expand_home(path: &str) -> PathBuf {
         (Some(""), Some(home)) => home,
         (Some(rest), Some(home)) if rest.starts_with(['/', '\\']) => home.join(&rest[1..]),
         _ => path.into(),
+    }
+}
+
+/// The other way around, for people to read.
+pub fn short_path(path: &Path) -> String {
+    let inside = dirs::home_dir().and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned()));
+    match inside {
+        Some(rest) if !cfg!(windows) => Path::new("~").join(rest).display().to_string(),
+        _ => path.display().to_string(),
     }
 }
 
@@ -541,10 +538,15 @@ mod tests {
     }
 
     #[test]
-    fn steam_knows_its_folders() {
-        let list = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/home/a/Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Games\"\n\t}\n}";
-        assert_eq!(steam_libraries(list), [Path::new("/home/a/Steam"), Path::new("D:\\Games")]);
-        assert!(steam_libraries("broken \"path").is_empty());
+    fn downloads_have_readable_names() {
+        let name = |file: &str| Wallpaper::from_file(Path::new(file)).name;
+        assert_eq!(name("/a/Misty forest (pexels-123).jpg"), "Misty forest");
+        assert_eq!(name("/a/wallhaven-8oxq2k.jpg"), "wallhaven-8oxq2k");
+        assert_eq!(name("/a/Holiday (2024-07).jpg"), "Holiday (2024-07)");
+        let tag = |stem| download_tag(stem).map(|(_, tag)| tag);
+        assert_eq!(tag("Misty forest (pexels-123)"), Some("pexels-123"));
+        assert_eq!(tag("wallhaven-8oxq2k"), Some("wallhaven-8oxq2k"));
+        assert_eq!(tag("Holiday"), None);
     }
 
     #[test]

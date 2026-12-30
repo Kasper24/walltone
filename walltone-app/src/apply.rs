@@ -61,13 +61,13 @@ pub fn show_scene(settings: &Settings, folder: &Path, outputs: &[String]) -> Res
     let look = settings.desktop.looks.get(&wallpaper.key()).cloned().unwrap_or_default();
     let mut screens = engine::remembered(&settings.internal.last_wallpaper, outputs);
     screens.extend(on_outputs(&wallpaper, &look, outputs));
-    engine::show(&screens, &settings.wallpaper_sources.wallpaper_engine_assets_folder)
+    engine::show(&screens, settings)
 }
 
 /// Only leaves those that belong to other outputs.
 pub fn end_scenes(settings: &Settings, outputs: &[String]) -> Result<(), String> {
     let screens = engine::remembered(&settings.internal.last_wallpaper, outputs);
-    engine::show(&screens, &settings.wallpaper_sources.wallpaper_engine_assets_folder)
+    engine::show(&screens, settings)
 }
 
 fn on_outputs<'a>(
@@ -115,7 +115,6 @@ pub fn show(
     let copies = &settings.theme_output.wallpaper_copy_destinations;
     let copies: Vec<_> = copies.iter().filter(|path| !path.trim().is_empty()).collect();
     let last = &settings.internal.last_wallpaper;
-    let assets = &settings.wallpaper_sources.wallpaper_engine_assets_folder;
     let mut problems = Vec::new();
 
     if let Some(source) = wallpaper.source() {
@@ -131,12 +130,12 @@ pub fn show(
         client.request(Request::Set(scene)).map_err(sentence)?;
         // Its windows would cover the new wallpaper, or be covered by it.
         if engine::is_running() {
-            problems.extend(engine::show(&engine::remembered(last, &outputs), assets).err());
+            problems.extend(engine::show(&engine::remembered(last, &outputs), settings).err());
         }
     } else {
         let mut screens = engine::remembered(last, &outputs);
         screens.extend(on_outputs(wallpaper, look, &outputs));
-        engine::show(&screens, assets)?;
+        engine::show(&screens, settings)?;
         // Otherwise it would come back the next time the daemon starts.
         // It takes a while to load, and until then there should be something to see.
         let request = Request::Clear { outputs: outputs.clone(), after_ms: 4000 };
@@ -146,7 +145,7 @@ pub fn show(
             screen.output.clone_from(&largest.id);
             let size = (largest.pixel_width, largest.pixel_height);
             let web = wallpaper.project.as_ref().is_some_and(|project| project.kind == "web");
-            if let Err(error) = engine::picture(&screen, size, web, assets, &picture) {
+            if let Err(error) = engine::picture(&screen, size, web, settings, &picture) {
                 // What there is may be blank.
                 let _ = fs::remove_file(&picture);
                 problems.push(match still(&wallpaper.preview, &picture) {
@@ -363,7 +362,7 @@ pub fn restore(settings: &Settings) -> Result<(), String> {
     if screens.is_empty() || engine::is_running() {
         return Ok(());
     }
-    engine::show(&screens, &settings.wallpaper_sources.wallpaper_engine_assets_folder)
+    engine::show(&screens, settings)
 }
 
 #[cfg(test)]

@@ -855,11 +855,11 @@ impl App {
 
     fn facts(&mut self, ui: &mut Ui, selection: &Selection) {
         let Selection::Online(item) = selection else { return };
-        let Some(facts) = &item.facts else { return };
         if self.owned(item).is_some() {
             let text = format!("{} In your library", icons::CHECK);
             ui.colored_label(palette(ui).accent, text);
         }
+        let Some(facts) = &item.facts else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let now = now.map_or(0, |now| now.as_secs());
         let liked = facts.liked.map(|share| format!("{:.0} %", share * 100.0));

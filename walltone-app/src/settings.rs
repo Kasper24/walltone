@@ -143,6 +143,19 @@ pub struct Desktop {
     pub timing: Timing,
     /// The name of the playlist that was started last.
     pub playing: String,
+    /// Where new files go.
+    pub save_to: SaveTo,
+    /// Where Steam is, if it could not be found.
+    pub steam_folder: String,
+}
+
+/// Folders for downloads. Empty means a folder of our own among the user's pictures
+/// and videos.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SaveTo {
+    pub images: String,
+    pub videos: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

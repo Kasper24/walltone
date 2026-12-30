@@ -3,6 +3,8 @@
 #[cfg(unix)]
 use super::details::Then;
 use super::*;
+#[cfg(unix)]
+use crate::events::Pick;
 use crate::settings::UiTheme;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -876,4 +878,96 @@ fn files_from_elsewhere() {
     window.wait_for("Ocean");
     let sources = &window.harness.state().settings.wallpaper_sources;
     assert_eq!(sources.image_folders, [folder.to_str().unwrap()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn downloads_join_the_library() {
+    let mut window = Window::open("downloads", |settings, folder| {
+        pictures(folder);
+        settings.desktop.save_to.images = folder.join("saved").to_str().unwrap().into();
+    });
+    let saved = root().join("downloads/saved");
+    let item = Arc::new(api::Item {
+        id: "77".into(),
+        name: "Misty forest".into(),
+        kind: api::Kind::Image,
+        thumbnail: "https://127.0.0.1:9/thumbnail".into(),
+        download: "https://127.0.0.1:9/full".into(),
+        page: "https://www.pexels.com/photo/77/".into(),
+        size: Some((64, 36)),
+        author: None,
+        tags: Vec::new(),
+        facts: None,
+    });
+    let app = window.harness.state_mut();
+    app.searches.insert(Provider::PexelsImages, Search::started(1));
+    app.keys.insert("apiKeys.pexels", Ok(Some("key".into())));
+    app.page = Page::Discover(Provider::PexelsImages);
+    let page = api::Page { items: vec![item.as_ref().clone()], total: 1, next: None };
+    app.handle(Event::Searched(Provider::PexelsImages, 1, Ok(page)));
+    window.wait_for("Misty forest");
+    assert!(window.harness.state().owned(&item).is_none());
+
+    // As if it had just arrived.
+    fs::create_dir_all(&saved).unwrap();
+    let file = saved.join("Misty forest (pexels-77).png");
+    fs::copy(root().join("downloads/pictures/Forest.png"), &file).unwrap();
+    let app = window.harness.state_mut();
+    app.download(&item, Then::Nothing);
+    let download = app.downloads.remove("77").unwrap();
+    app.downloaded(download, Ok(file.clone()));
+    window.wait("the library", |harness| harness.state().owned(&item).is_some());
+    window.wait("the message", |h| h.query_by_label_contains("and saved to").is_some());
+    let app = window.harness.state_mut();
+    assert_eq!(app.settings.wallpaper_sources.image_folders, [saved.to_str().unwrap()]);
+
+    app.download(&item, Then::Nothing);
+    assert!(app.downloads.is_empty());
+    window.wait_for("It is in your library already.");
+    window.harness.state_mut().page = Page::Library(Kind::Image);
+    window.wait_for("Misty forest");
+
+    // It can be downloaded again after somebody has deleted it.
+    fs::remove_file(&file).unwrap();
+    let app = window.harness.state_mut();
+    app.download(&item, Then::Nothing);
+    assert!(app.downloads.contains_key("77"));
+}
+
+#[cfg(unix)]
+#[test]
+fn steam_is_found_or_picked() {
+    let mut window = Window::open("finding", |_, folder| {
+        let steam = folder.join("Unusual/Steam/steamapps");
+        fs::create_dir_all(steam.join("common/wallpaper_engine/assets")).unwrap();
+        let project = steam.join("workshop/content/431960/42");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("project.json"),
+            r#"{"title":"Rainy","type":"scene","preview":"p.gif"}"#,
+        )
+        .unwrap();
+    });
+    window.harness.state_mut().page = Page::Library(Kind::Project);
+    window.wait_for("Steam was not found");
+    assert!(window.has("Pick the Steam folder…") && window.has("Browse the Workshop"));
+
+    let folder = root().join("finding");
+    let app = window.harness.state_mut();
+    app.handle(Event::Picked(Pick::SteamFolder, folder.clone()));
+    window.wait("a problem", |h| h.query_by_label_contains("Steam is not in").is_some());
+    // Somewhere inside of it is good enough.
+    let app = window.harness.state_mut();
+    app.handle(Event::Picked(Pick::SteamFolder, folder.join("Unusual/Steam/steamapps/workshop")));
+    window.wait_for("Rainy");
+
+    window.harness.state_mut().page = Page::Settings(Part::Folders);
+    window.wait_for("Steam found");
+    window.wait_for("1 subscribed wallpaper");
+    window.wait_for("Wallpaper Engine is installed");
+    assert!(!window.has("Wallpaper Engine assets"));
+    window.click("Find it by itself");
+    window.wait_for("Steam was not found");
+    assert_eq!(window.harness.state().settings.desktop.steam_folder, "");
 }

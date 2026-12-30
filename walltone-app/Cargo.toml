@@ -51,6 +51,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 wayland-server = "0.31"
 
 [target.'cfg(windows)'.dependencies]
+# Where Steam is.
+winreg = "0.56"
 # Remote desktops, virtual machines and some drivers have no usable OpenGL.
 eframe = { version = "0.33.3", default-features = false, features = ["wgpu"] }
 # The version that `eframe` uses, which leaves choosing what to draw with to us.

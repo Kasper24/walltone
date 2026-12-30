@@ -391,8 +391,8 @@ impl Http {
         stop: &Stop,
         mut progress: impl FnMut(u64, Option<u64>),
     ) -> Result<PathBuf, Problem> {
-        let name = file_name(&item.id);
-        if let Some(existing) = find(folder, &name) {
+        let name = item.file_name();
+        if let Some(existing) = find(folder, item) {
             return Ok(existing);
         }
         let failed = |e: &dyn std::fmt::Display| {
@@ -413,7 +413,7 @@ impl Http {
         fs::create_dir_all(folder).map_err(|e| failed(&e))?;
         let path = folder.join(format!("{name}.{extension}"));
         // Under another name, so that nobody mistakes half a file for a whole.
-        let partial = folder.join(format!("{name}.{}.part", std::process::id()));
+        let partial = folder.join(format!("{}.{}.part", item.tag(), std::process::id()));
         let result = (|| -> io::Result<()> {
             let mut from = response.into_body().into_reader();
             let mut to = fs::File::create(&partial)?;
@@ -444,8 +444,34 @@ impl Http {
     }
 }
 
+impl Item {
+    /// Tells it apart from everything else, on all sites.
+    pub fn tag(&self) -> String {
+        let host = self.page.split("://").nth(1).unwrap_or_default().split('/').next();
+        let host = host.unwrap_or_default().trim_start_matches("www.");
+        let site = host.split('.').next().filter(|site| !site.is_empty()).unwrap_or("download");
+        format!("{}-{}", safe(site), safe(&self.id))
+    }
+
+    /// What people will see in their folder, without the extension.
+    fn file_name(&self) -> String {
+        let is_fine = |c: &char| !c.is_control() && !r#"/\:*?"<>|"#.contains(*c);
+        let mut title: String = self.name.chars().filter(is_fine).collect();
+        // No system takes names of any length.
+        while title.len() > 120 {
+            title.pop();
+        }
+        // Windows does not like names that end with a dot.
+        let title = title.trim_matches(|c: char| c.is_whitespace() || c == '.');
+        if title.is_empty() || title == self.id {
+            return self.tag();
+        }
+        format!("{title} ({})", self.tag())
+    }
+}
+
 /// Ids come from the internet, so they do not get to choose the folder.
-fn file_name(id: &str) -> String {
+fn safe(id: &str) -> String {
     let name: String =
         id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     if name.is_empty() {
@@ -456,13 +482,16 @@ fn file_name(id: &str) -> String {
 }
 
 /// An earlier download of the same wallpaper.
-fn find(folder: &Path, name: &str) -> Option<PathBuf> {
+fn find(folder: &Path, item: &Item) -> Option<PathBuf> {
+    let tag = item.tag();
+    let extensions = match item.kind {
+        Kind::Video => walltone_protocol::VIDEO_EXTENSIONS,
+        _ => walltone_protocol::IMAGE_EXTENSIONS,
+    };
     fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path()).find(|path| {
-        path.file_stem().is_some_and(|stem| stem == name)
-            && path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                walltone_protocol::IMAGE_EXTENSIONS.contains(&e)
-                    || walltone_protocol::VIDEO_EXTENSIONS.contains(&e)
-            })
+        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+        (stem == tag || stem.ends_with(&format!(" ({tag})")))
+            && path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.contains(&e))
     })
 }
 
@@ -584,8 +613,20 @@ mod tests {
 
     #[test]
     fn ids_cannot_leave_the_folder() {
-        assert_eq!(file_name("../../etc/x.png"), "______etc_x_png");
-        assert_eq!(file_name(""), "_");
+        assert_eq!(safe("../../etc/x.png"), "______etc_x_png");
+        assert_eq!(safe(""), "_");
+        let page = Provider::Wallhaven.parse(
+            &Query::default(),
+            &serde_json::json!({ "data": [{ "id": "8oxq2k", "path": "https://w.wallhaven.cc/a.jpg",
+                "url": "https://wallhaven.cc/w/8oxq2k", "thumbs": { "large": "https://a.b/c.jpg" } }] }),
+        );
+        let mut item = page.items[0].clone();
+        assert_eq!(item.file_name(), "wallhaven-8oxq2k");
+        item.page = "https://www.pexels.com/photo/1/".into();
+        item.name = "../A: \"misty\" forest?.".into();
+        assert_eq!(item.file_name(), "A misty forest (pexels-8oxq2k)");
+        item.name = "森".repeat(100);
+        assert_eq!(item.file_name(), format!("{} (pexels-8oxq2k)", "森".repeat(40)));
     }
 
     fn serve(answers: Vec<&'static [u8]>) -> (String, std::thread::JoinHandle<Vec<String>>) {
@@ -643,7 +684,7 @@ mod tests {
 
         let mut last = (0, None);
         let path = http.download(&item, &folder, &stop, |a, b| last = (a, b)).unwrap();
-        assert_eq!(path, folder.join("a_1.png"));
+        assert_eq!(path, folder.join("Forest (download-a_1).png"));
         assert_eq!(fs::read(&path).unwrap(), b"abc");
         assert_eq!(last, (3, Some(3)));
         let requests = server.join().unwrap();

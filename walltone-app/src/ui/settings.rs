@@ -5,6 +5,7 @@ use super::style::{self, card, choice, row};
 use super::{icons, App};
 use crate::api::Provider;
 use crate::events::{Event, Pick};
+use crate::library::{self, Kind};
 use crate::settings::{Arrangement, Base16, Quantizer, Template, ThumbnailSize, UiTheme};
 use egui::{TextEdit, Ui};
 use walltone_protocol::{ConfigPatch, Request};
@@ -173,16 +174,130 @@ impl App {
         });
     }
 
+    /// What was found by itself, so that people know there is nothing to do.
+    fn steam_card(&mut self, ui: &mut Ui) {
+        // This also looks for Steam.
+        if !self.shelves.get(&Kind::Project).is_some_and(|shelf| shelf.scanned) {
+            self.scan(Kind::Project);
+        }
+        let palette = style::palette(ui);
+        let line = |ui: &mut Ui, is_good: bool, text: &str, about: &str| {
+            ui.horizontal_wrapped(|ui| {
+                let (icon, color) = match is_good {
+                    true => (icons::CIRCLE_CHECK, palette.accent),
+                    false => (icons::TRIANGLE_ALERT, palette.weak),
+                };
+                ui.colored_label(color, icon);
+                ui.label(text);
+                ui.weak(about);
+            });
+        };
+        card(ui, "Steam", |ui| {
+            let Some(steam) = &self.steam else {
+                ui.spinner();
+                return;
+            };
+            let picked = !self.settings.desktop.steam_folder.is_empty();
+            if let Some((first, others)) = steam.libraries.split_first() {
+                let mut places = library::short_path(first);
+                for other in others {
+                    places = format!("{places}, {}", library::short_path(other));
+                }
+                line(ui, true, "Steam found", &places);
+                let from_steam = self.shelves.get(&Kind::Project).map_or(0, |shelf| {
+                    let is_from_there =
+                        |path: &std::path::Path| steam.workshop.iter().any(|w| path.starts_with(w));
+                    shelf.all.iter().filter(|w| is_from_there(&w.path)).count()
+                });
+                match from_steam {
+                    0 => line(ui, false, "No subscribed wallpapers yet", ""),
+                    1 => line(ui, true, "1 subscribed wallpaper", "in your library"),
+                    count => {
+                        let text = format!("{count} subscribed wallpapers");
+                        line(ui, true, &text, "in your library");
+                    }
+                }
+            } else {
+                line(ui, false, "Steam was not found", "");
+                ui.weak(
+                    "Without it you can still download wallpapers from the Workshop. If it is on \
+                     this computer, pick its folder to see what you have subscribed to.",
+                );
+            }
+            if steam.engine.is_some() {
+                line(ui, true, "Wallpaper Engine is installed", "");
+            } else if cfg!(target_os = "linux") {
+                line(ui, false, "Wallpaper Engine is not installed", "Scenes need files from it.");
+            }
+            let can_install = steam.is_here() && steam.engine.is_none();
+            let mut forget = false;
+            ui.horizontal(|ui| {
+                if can_install
+                    && style::button(ui, true, icons::EXTERNAL_LINK, "Open in Steam", None)
+                        .clicked()
+                {
+                    self.visited_steam = true;
+                    self.jobs.run(|_| match super::open("steam://store/431960".as_ref()) {
+                        Ok(()) => Event::Done,
+                        Err(error) => Event::Problem(format!("Could not open Steam: {error}")),
+                    });
+                }
+                let text =
+                    if steam.is_here() { "Use another folder…" } else { "Pick its folder…" };
+                if style::button(ui, true, icons::FOLDER_OPEN, text, None).clicked() {
+                    self.jobs.pick_folder(Pick::SteamFolder);
+                }
+                forget = picked
+                    && style::button(ui, true, icons::ROTATE_CCW, "Find it by itself", None)
+                        .clicked();
+            });
+            let own = &mut self.settings.wallpaper_sources.wallpaper_engine_assets_folder;
+            let is_found = steam.assets().is_some_and(|found| found == library::expand_home(own));
+            if cfg!(target_os = "linux") && (steam.engine.is_none() || !own.is_empty()) && !is_found
+            {
+                ui.add_space(6.0);
+                ui.label(style::bold("Wallpaper Engine assets", 14.0));
+                path_field(ui, own, "Only if they are in an unusual place", || {
+                    self.jobs.pick_folder(Pick::AssetsFolder);
+                });
+            }
+            if forget {
+                self.settings.desktop.steam_folder.clear();
+                self.scan(Kind::Project);
+            }
+        });
+    }
+
+    fn downloads_card(&mut self, ui: &mut Ui) {
+        let save_to = &mut self.settings.desktop.save_to;
+        card(ui, "Downloads", |ui| {
+            ui.weak("What you download or drop here is saved to these and joins your library.");
+            for (title, folder, kind, pick) in [
+                ("Images", &mut save_to.images, Kind::Image, Pick::SaveImages),
+                ("Videos", &mut save_to.videos, Kind::Video, Pick::SaveVideos),
+            ] {
+                row(ui, title, |ui| {
+                    let usual = library::short_path(&crate::drops::usual_folder(kind));
+                    path_field(ui, folder, &usual, || self.jobs.pick_folder(pick));
+                });
+            }
+        });
+    }
+
     fn folders(&mut self, ui: &mut Ui) {
+        self.steam_card(ui);
+        ui.add_space(14.0);
+        self.downloads_card(ui);
+        ui.add_space(14.0);
         let jobs = &self.jobs;
         let sources = &mut self.settings.wallpaper_sources;
         let before = sources.clone();
-        card(ui, "Folders", |ui| {
+        card(ui, "Your folders", |ui| {
             for (title, folders, pick) in [
                 ("Images", &mut sources.image_folders, Pick::ImageFolder),
                 ("Videos", &mut sources.video_folders, Pick::VideoFolder),
                 (
-                    "Wallpaper Engine wallpapers",
+                    "More Wallpaper Engine wallpapers",
                     &mut sources.wallpaper_engine_folders,
                     Pick::ProjectFolder,
                 ),
@@ -199,13 +314,6 @@ impl App {
                     ui.add_space(6.0);
                 });
             }
-            ui.label(style::bold("Wallpaper Engine assets", 14.0));
-            path_field(ui, &mut sources.wallpaper_engine_assets_folder, "Folder", || {
-                jobs.pick_folder(Pick::AssetsFolder);
-            });
-            ui.weak(
-                "Scenes need these. They usually are in steamapps/common/wallpaper_engine/assets.",
-            );
         });
         if *sources != before {
             self.rescan_later();
@@ -329,6 +437,14 @@ impl App {
     }
 
     pub fn picked(&mut self, pick: Pick, path: &std::path::Path) {
+        if pick == Pick::SteamFolder {
+            let Some(steam) = crate::steam_here::around(path) else {
+                let text = format!("Steam is not in {}.", library::short_path(path));
+                return self.toast(true, text);
+            };
+            self.settings.desktop.steam_folder = steam.to_string_lossy().into_owned();
+            return self.scan(Kind::Project);
+        }
         let path = path.to_string_lossy().into_owned();
         let sources = &mut self.settings.wallpaper_sources;
         let templates = &mut self.settings.theme_output.templates;
@@ -343,9 +459,20 @@ impl App {
             Pick::ImageFolder => &mut sources.image_folders,
             Pick::VideoFolder => &mut sources.video_folders,
             Pick::ProjectFolder => &mut sources.wallpaper_engine_folders,
-            Pick::PlaylistFolder(_) => return,
+            Pick::PlaylistFolder(_) | Pick::SteamFolder => return,
+            Pick::SaveImages => {
+                self.settings.desktop.save_to.images = path;
+                return;
+            }
+            Pick::SaveVideos => {
+                self.settings.desktop.save_to.videos = path;
+                return;
+            }
             Pick::AssetsFolder => {
-                sources.wallpaper_engine_assets_folder = path;
+                // It is easy to stop one folder too early.
+                let inside = std::path::Path::new(&path).join("assets");
+                sources.wallpaper_engine_assets_folder =
+                    if inside.is_dir() { inside.to_string_lossy().into_owned() } else { path };
                 return;
             }
             Pick::TemplateSource(index) => {

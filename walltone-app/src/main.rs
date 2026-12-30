@@ -18,6 +18,7 @@ mod settings;
 #[cfg(target_os = "linux")]
 mod stage;
 mod steam;
+mod steam_here;
 mod theme;
 mod thumbnails;
 mod ui;

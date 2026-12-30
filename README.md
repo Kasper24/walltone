@@ -179,10 +179,11 @@ cargo build --release   # walltone-app and walltone-runtime, in target/release
 To get the most out of Walltone, a one-time setup is recommended:
 
 - **Add Local Folders**: Go to `Settings` → `Folders` to add directories where your wallpapers are stored.
+- **Downloads**: What you download in `Discover` or drop onto the window is saved to `Pictures/Walltone` and `Videos/Walltone`, and is part of your library right away. `Settings` → `Folders` has other places for them.
 - **Configure Online Sources**: In `Settings` → `Accounts`, add your API keys for Pexels, Pixabay, and Unsplash to unlock their vast libraries. Wallhaven and Wallpaper Engine need none.
 - **Enable Wallpaper Engine** (Optional):
     1. First, buy and install Wallpaper Engine on Steam. In its properties there, turn on Proton under `Compatibility`, or Steam will not install it on Linux.
-    2. In `Settings` → `Folders`, set the Wallpaper Engine assets folder (`~/.steam/steam/steamapps/common/wallpaper_engine/assets`). Wallpapers from the workshop are found by themselves.
+    2. Walltone finds Steam, Wallpaper Engine and what you have subscribed to by itself, and `Settings` → `Folders` shows what it has found. If Steam is in an unusual place, pick its folder there.
     3. To download more in `Discover`, log in once by scanning a code with the Steam app on your phone.
 
 ### 2. Core Workflow: Find, Apply, and Theme

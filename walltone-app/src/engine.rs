@@ -3,6 +3,8 @@
 
 use crate::library::{Kind, Wallpaper};
 use crate::options::{for_engine, Changes};
+use crate::settings::Settings;
+use crate::steam_here::Steam;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -156,15 +158,16 @@ fn go_together(a: &Screen, b: &Screen) -> bool {
     a.options == b.options && own
 }
 
-fn assets(folder: &str) -> Result<PathBuf, String> {
-    let path = crate::library::expand_home(folder);
-    if folder.is_empty() {
-        return Err("Set the Wallpaper Engine assets folder in the settings first.".into());
-    }
-    if !path.is_dir() {
-        return Err(format!("The Wallpaper Engine assets folder {folder} does not exist."));
-    }
-    Ok(path)
+/// What was picked in the settings, or else what Steam has.
+fn assets(settings: &Settings) -> Result<PathBuf, String> {
+    let picked = &settings.wallpaper_sources.wallpaper_engine_assets_folder;
+    let picked = Some(crate::library::expand_home(picked.trim())).filter(|path| path.is_dir());
+    let found = || Steam::find(&settings.desktop.steam_folder).assets();
+    picked.or_else(found).ok_or_else(|| {
+        "Scenes need Wallpaper Engine, which was not found. Install it in Steam, or pick its \
+         folder in the settings."
+            .into()
+    })
 }
 
 fn missing(error: &std::io::Error) -> String {
@@ -177,7 +180,7 @@ fn missing(error: &std::io::Error) -> String {
 }
 
 /// Shows exactly these scenes, replacing the ones from before.
-pub fn show(screens: &[Screen], assets_folder: &str) -> Result<(), String> {
+pub fn show(screens: &[Screen], settings: &Settings) -> Result<(), String> {
     if !cfg!(target_os = "linux") {
         return if screens.is_empty() {
             Ok(())
@@ -189,7 +192,7 @@ pub fn show(screens: &[Screen], assets_folder: &str) -> Result<(), String> {
         stop();
         return Ok(());
     }
-    let assets = assets(assets_folder)?;
+    let assets = assets(settings)?;
     let prepared = |screen: &Screen| Screen {
         own: for_engine(&screen.project, &screen.own),
         ..screen.clone()
@@ -242,11 +245,11 @@ pub fn picture(
     screen: &Screen,
     size: (u32, u32),
     web: bool,
-    assets_folder: &str,
+    settings: &Settings,
     file: &Path,
 ) -> Result<(), String> {
     const FAILED: &str = "linux-wallpaperengine could not take a picture of the wallpaper.";
-    let assets = assets(assets_folder)?;
+    let assets = assets(settings)?;
     let _ = std::fs::remove_file(file);
     let mut screen = screen.clone();
     screen.own = for_engine(&screen.project, &screen.own);
@@ -295,7 +298,7 @@ pub fn picture(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn picture(_: &Screen, _: (u32, u32), _: bool, _: &str, _: &Path) -> Result<(), String> {
+pub fn picture(_: &Screen, _: (u32, u32), _: bool, _: &Settings, _: &Path) -> Result<(), String> {
     Err("Scenes and web pages from Wallpaper Engine can only be drawn on Linux.".into())
 }
 
@@ -433,7 +436,9 @@ mod tests {
             own: Changes::new(),
         };
         let file = PathBuf::from(variable("PICTURE"));
-        picture(&screen, (1600, 900), web, &variable("ASSETS"), &file).unwrap();
+        let mut settings = Settings::default();
+        settings.wallpaper_sources.wallpaper_engine_assets_folder = variable("ASSETS");
+        picture(&screen, (1600, 900), web, &settings, &file).unwrap();
         assert_eq!(image::image_dimensions(&file).unwrap(), (1600, 900));
     }
 }

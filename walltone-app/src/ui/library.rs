@@ -5,8 +5,10 @@ use super::pictures::Origin;
 use super::settings::Part;
 use super::style;
 use super::{icons, App, Page, SearchBar, Selection};
+use crate::api::{self, Provider};
 use crate::events::{Event, Pick};
 use crate::library::{self, Filter, Kind, Sorting, Wallpaper};
+use crate::steam_here::Steam;
 use egui::Ui;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,6 +25,8 @@ pub struct Shelf {
     pub favorites: Option<Vec<String>>,
     /// Where each one is in `all`, by its key.
     places: HashMap<String, usize>,
+    /// The same for those that were downloaded, by what the site calls them.
+    downloads: HashMap<String, usize>,
     tags: Vec<String>,
     pub scanning: bool,
     /// Whether to do it once more after that.
@@ -36,6 +40,9 @@ impl Shelf {
         self.tags.sort_unstable_by_key(|tag| tag.to_lowercase());
         self.tags.dedup();
         self.places = wallpapers.iter().enumerate().map(|(i, w)| (w.key(), i)).collect();
+        let downloads = wallpapers.iter().enumerate();
+        let downloads = downloads.filter_map(|(i, w)| Some((library::download_tag(&w.id)?.1, i)));
+        self.downloads = downloads.map(|(tag, i)| (tag.to_owned(), i)).collect();
         self.all = wallpapers;
         self.shown_for = None;
         self.scanning = false;
@@ -48,6 +55,14 @@ impl Shelf {
 
     pub fn by_key(&self, key: &str) -> Option<&Arc<Wallpaper>> {
         self.places.get(key).and_then(|place| self.all.get(*place))
+    }
+
+    /// The same wallpaper, if it came from there.
+    pub fn find_item(&self, item: &api::Item) -> Option<&Arc<Wallpaper>> {
+        match item.kind {
+            api::Kind::Workshop => self.find(&item.id),
+            _ => self.downloads.get(&item.tag()).and_then(|place| self.all.get(*place)),
+        }
     }
 
     pub fn remove(&mut self, paths: &[PathBuf]) {
@@ -94,8 +109,15 @@ impl App {
         }
         shelf.scanning = true;
         let sources = self.settings.wallpaper_sources.clone();
-        self.jobs.run(move |_| {
-            Event::Scanned(kind, library::scan(kind, &sources, &library::workshop_folders()))
+        let picked = self.settings.desktop.steam_folder.clone();
+        self.jobs.run(move |jobs| {
+            let mut workshop = Vec::new();
+            if kind == Kind::Project {
+                let steam = Steam::find(&picked);
+                workshop = library::workshop_folders(&steam);
+                jobs.send(Event::Steam(steam));
+            }
+            Event::Scanned(kind, library::scan(kind, &sources, &workshop))
         });
     }
 
@@ -308,23 +330,49 @@ impl App {
             Kind::Video => (icons::FILM, "videos", Pick::VideoFolder),
             Kind::Project => (icons::GAMEPAD_2, "Wallpaper Engine wallpapers", Pick::ProjectFolder),
         };
-        let (title, text) = if has_folders {
+        let steam_is_here = self.steam.as_ref().is_some_and(Steam::is_here);
+        let ask_for_steam = kind == Kind::Project && !steam_is_here && !has_folders;
+        let (title, text) = if kind == Kind::Project && steam_is_here {
+            (
+                "No Wallpaper Engine wallpapers yet".into(),
+                "Everything that you subscribe to in Steam or download from the Workshop shows \
+                 up here by itself."
+                    .into(),
+            )
+        } else if has_folders {
             (format!("No {what} found"), "The folders from the settings have none in them.".into())
         } else if kind == Kind::Project {
             (
-                "Where is Wallpaper Engine?".into(),
-                "Pick the folder that Steam downloads its wallpapers to, which usually ends in \
-                 steamapps/workshop/content/431960."
+                "Steam was not found".into(),
+                "You can download wallpapers from the Workshop without it. If it is on this \
+                 computer, pick its folder to also see what you have subscribed to."
                     .into(),
             )
         } else {
             (format!("No {what} yet"), format!("Pick a folder with {what} to get started."))
         };
         style::empty(ui, icon, &title, &text, |ui| {
-            if style::primary_button(ui, true, icons::FOLDER_PLUS, "Pick a folder…").clicked() {
-                self.jobs.pick_folder(pick);
+            if kind == Kind::Project {
+                if style::primary_button(ui, true, icons::GLOBE, "Browse the Workshop").clicked() {
+                    self.page = Page::Discover(Provider::Workshop);
+                }
+                if ask_for_steam
+                    && style::button(ui, true, icons::FOLDER_OPEN, "Pick the Steam folder…", None)
+                        .clicked()
+                {
+                    self.jobs.pick_folder(Pick::SteamFolder);
+                }
+            } else {
+                let text = "Pick a folder…";
+                if style::primary_button(ui, true, icons::FOLDER_PLUS, text).clicked() {
+                    self.jobs.pick_folder(pick);
+                }
+                let text = "Discover new ones";
+                if style::button(ui, true, icons::GLOBE, text, None).clicked() {
+                    self.page = Page::Discover(self.last_provider);
+                }
             }
-            if has_folders
+            if (has_folders || kind == Kind::Project)
                 && style::button(ui, true, icons::REFRESH_CW, "Look again", None).clicked()
             {
                 self.scan(kind);

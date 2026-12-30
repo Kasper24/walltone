@@ -729,11 +729,11 @@ impl App {
         // It asks for scenes with what is in the settings.
         self.save();
         let screens = crate::engine::remembered(&self.settings.internal.last_wallpaper, &[]);
-        let assets = self.settings.wallpaper_sources.wallpaper_engine_assets_folder.clone();
+        let settings = self.settings.clone();
         let service = self.service.clone();
         self.jobs.run(move |_| {
             let ended = match crate::engine::is_running() {
-                true => crate::engine::show(&screens, &assets),
+                true => crate::engine::show(&screens, &settings),
                 false => Ok(()),
             };
             // Not before that, or the first scene would be ended too.

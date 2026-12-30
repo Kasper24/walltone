@@ -16,8 +16,22 @@ pub struct Imported {
     pub problems: Vec<String>,
 }
 
-/// Where single files go, which is easy to find without this program too.
-pub fn folder(kind: Kind) -> PathBuf {
+/// Where single files go, from the internet or from elsewhere on this computer.
+pub fn folder(kind: Kind, wishes: &crate::settings::SaveTo) -> PathBuf {
+    let wish = match kind {
+        Kind::Video => &wishes.videos,
+        _ => &wishes.images,
+    };
+    let wish = library::expand_home(wish.trim());
+    if wish.is_absolute() {
+        wish
+    } else {
+        usual_folder(kind)
+    }
+}
+
+/// Easy to find without this program too.
+pub fn usual_folder(kind: Kind) -> PathBuf {
     let (folder, name) = match kind {
         Kind::Video => (dirs::video_dir(), "Videos"),
         _ => (dirs::picture_dir(), "Pictures"),

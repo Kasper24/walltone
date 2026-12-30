@@ -27,6 +27,7 @@ use crate::events::{Event, Jobs};
 use crate::library::{Kind, Wallpaper};
 use crate::service::Service;
 use crate::settings::{Settings, Store};
+use crate::steam_here::Steam;
 use actions::Marks;
 use backdrop::{Backdrop, Strength};
 use details::{Download, ThemeState};
@@ -102,6 +103,8 @@ pub struct App {
     /// One that is on the screen, which gives everything its colours.
     current: Option<Arc<Wallpaper>>,
     shelves: HashMap<Kind, Shelf>,
+    /// Once it was looked for.
+    steam: Option<Steam>,
     rescan: bool,
     searches: HashMap<Provider, Search>,
     keys: HashMap<&'static str, Result<Option<String>, String>>,
@@ -193,6 +196,7 @@ impl App {
             scenes: Vec::new(),
             current: None,
             shelves: HashMap::new(),
+            steam: None,
             rescan: false,
             searches: HashMap::new(),
             keys: HashMap::new(),
@@ -248,6 +252,7 @@ impl App {
                 self.status = status;
                 self.update_active();
             }
+            Event::Steam(steam) => self.steam = Some(steam),
             Event::Scanned(kind, found) => {
                 let names = found.wallpapers.iter().map(|w| w.name.as_str());
                 self.fonts.check(&self.jobs.context, names);
@@ -432,7 +437,9 @@ impl App {
             return;
         }
         if let Ok(settings) = self.store.reload() {
-            if settings.wallpaper_sources != self.settings.wallpaper_sources {
+            if settings.wallpaper_sources != self.settings.wallpaper_sources
+                || settings.desktop.steam_folder != self.settings.desktop.steam_folder
+            {
                 self.rescan = true;
             }
             style::apply(&self.jobs.context, settings.app.ui_theme);
@@ -460,7 +467,12 @@ impl App {
         self.service.watch(focused);
         if focused && !std::mem::replace(&mut self.focused, focused) {
             self.reload();
-            if std::mem::take(&mut self.visited_steam) {
+            // Somebody may have just installed it, or subscribed to something there.
+            let is_waiting = matches!(
+                self.page,
+                Page::Library(Kind::Project) | Page::Settings(settings::Part::Folders)
+            );
+            if std::mem::take(&mut self.visited_steam) || is_waiting {
                 self.scan(Kind::Project);
             }
         }
@@ -739,22 +751,34 @@ impl App {
             return self.toast(true, text);
         }
         let sources = self.settings.wallpaper_sources.clone();
+        let save_to = self.settings.desktop.save_to.clone();
         self.jobs.run(move |_| {
-            Event::Imported(crate::drops::import(&paths, &sources, crate::drops::folder))
+            let folder = |kind| crate::drops::folder(kind, &save_to);
+            Event::Imported(crate::drops::import(&paths, &sources, folder))
         });
     }
 
-    fn imported(&mut self, imported: crate::drops::Imported) {
+    /// Looks for wallpapers there from now on.
+    fn add_source(&mut self, kind: Kind, folder: &Path) {
         let sources = &mut self.settings.wallpaper_sources;
+        let known = match kind {
+            Kind::Video => &mut sources.video_folders,
+            Kind::Project => &mut sources.wallpaper_engine_folders,
+            Kind::Image | Kind::Shader => &mut sources.image_folders,
+        };
+        let has = |known: &String| {
+            let known = crate::library::expand_home(known);
+            // What is further inside is only found for files.
+            folder == known || kind != Kind::Project && folder.starts_with(known)
+        };
+        if !known.iter().any(has) {
+            known.push(folder.to_string_lossy().into_owned());
+        }
+    }
+
+    fn imported(&mut self, imported: crate::drops::Imported) {
         for (kind, folder) in &imported.folders {
-            let known = match kind {
-                Kind::Video => &mut sources.video_folders,
-                Kind::Project => &mut sources.wallpaper_engine_folders,
-                Kind::Image | Kind::Shader => &mut sources.image_folders,
-            };
-            if !known.iter().any(|known| crate::library::expand_home(known) == *folder) {
-                known.push(folder.to_string_lossy().into_owned());
-            }
+            self.add_source(*kind, folder);
         }
         for problem in imported.problems.iter().take(3) {
             self.toast(true, problem.as_str());

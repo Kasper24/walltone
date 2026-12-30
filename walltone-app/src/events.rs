@@ -5,6 +5,7 @@ use crate::drops::Imported;
 use crate::library::{Found, Kind};
 use crate::options::Choice;
 use crate::steam::login::{Account, Step};
+use crate::steam_here::Steam;
 use crate::theme::Theme;
 use crate::ui::viewer::{Ask, Mixer, Rendered};
 use serde_json::{Map, Value};
@@ -15,6 +16,7 @@ use walltone_protocol::Status;
 pub enum Event {
     /// `None` while the wallpaper service is not running.
     Status(Option<Box<Status>>),
+    Steam(Steam),
     Scanned(Kind, Found),
     /// Answers to anything but the latest search are out of date.
     Searched(Provider, u64, Result<api::Page, String>),
@@ -57,6 +59,10 @@ pub enum Pick {
     VideoFolder,
     ProjectFolder,
     AssetsFolder,
+    SteamFolder,
+    /// For what comes from the internet.
+    SaveImages,
+    SaveVideos,
     TemplateSource(usize),
     TemplateDestination(usize),
     /// For the playlist with this index.

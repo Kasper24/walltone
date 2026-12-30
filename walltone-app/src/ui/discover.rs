@@ -299,10 +299,14 @@ impl App {
             self.search(provider, 1);
         }
         // To know what is here already.
-        if provider == Provider::Workshop
-            && !self.shelves.get(&library::Kind::Project).is_some_and(|shelf| shelf.scanned)
-        {
-            self.scan(library::Kind::Project);
+        let kinds: &[library::Kind] = match provider {
+            Provider::Workshop => &[library::Kind::Project],
+            _ => &[library::Kind::Image, library::Kind::Video],
+        };
+        for kind in kinds {
+            if !self.shelves.get(kind).is_some_and(|shelf| shelf.scanned) {
+                self.scan(*kind);
+            }
         }
         let Some(search) = self.searches.get(&provider) else { return };
 
@@ -337,7 +341,11 @@ impl App {
                 marking: false,
             };
             let mut wanted = None;
-            let projects = self.shelves.get(&library::Kind::Project);
+            let shelves = &self.shelves;
+            let is_owned = |item: &crate::api::Item| {
+                let shelf = shelves.get(&details::kind_of(item));
+                shelf.is_some_and(|shelf| shelf.find_item(item).is_some())
+            };
             let downloads = &self.downloads;
             let clicked = grid::show(
                 ui,
@@ -347,8 +355,7 @@ impl App {
                 items.len(),
                 |index| {
                     let (item, thumbnail) = &items[index];
-                    let owned = item.kind == Kind::Workshop
-                        && projects.is_some_and(|shelf| shelf.find(&item.id).is_some());
+                    let owned = is_owned(item);
                     Card {
                         origin: Origin::Remote(Arc::clone(thumbnail)),
                         name: &item.name,
@@ -377,8 +384,7 @@ impl App {
                 |ui, index| {
                     ui.set_min_width(190.0);
                     let (item, _) = &items[index];
-                    let owned = item.kind == Kind::Workshop
-                        && projects.is_some_and(|shelf| shelf.find(&item.id).is_some());
+                    let owned = is_owned(item);
                     let mut entry = |ui: &mut Ui, icon: &str, text: &str, what: Menu| {
                         if ui.button(format!("{icon}   {text}")).clicked() {
                             wanted = Some((Arc::clone(item), what));
