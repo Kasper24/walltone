@@ -38,6 +38,8 @@ pub struct Engine {
     saved: Saved,
     state_file: PathBuf,
     rotation: Option<Rotation>,
+    /// Outputs where the playlist has another program show something.
+    elsewhere: Vec<String>,
     random: Random,
     paused: bool,
     on_battery: bool,
@@ -155,6 +157,7 @@ impl Engine {
             saved: Saved::load(&state_file),
             state_file,
             rotation: None,
+            elsewhere: Vec::new(),
             random: Random::new(),
             paused: false,
             on_battery: power::on_battery(),
@@ -371,6 +374,7 @@ impl Engine {
             return Err(format!("There is no output {unknown}."));
         }
         self.stop_playlist();
+        self.elsewhere.retain(|id| !ids.is_empty() && !ids.contains(id));
         for screen in &mut self.screens {
             if ids.is_empty() || ids.contains(&screen.info.id) {
                 // Also outranks anything still loading.
@@ -405,8 +409,9 @@ impl Engine {
     // ---- playlists ------------------------------------------------------
 
     fn start_playlist(&mut self, playlist: Playlist, now: Instant) -> Result<Value, String> {
-        if let Some(gone) = playlist.items.iter().find(|item| !std::path::Path::new(item).exists())
-        {
+        let exists =
+            |item: &str| item.starts_with("builtin:") || std::path::Path::new(item).exists();
+        if let Some(gone) = playlist.items.iter().find(|item| !exists(item)) {
             return Err(format!("{gone} does not exist."));
         }
         let rotation = Rotation::new(playlist.clone(), None, now)?;
@@ -440,15 +445,65 @@ impl Engine {
             .filter(|id| scene.outputs.is_empty() || scene.outputs.iter().any(|t| t.id == *id))
             .filter(|id| only.is_none_or(|only| only.contains(id)))
             .collect();
-        if !ids.is_empty() {
-            self.start_loading(scene, &ids, Origin::Playlist, None);
+        if ids.is_empty() {
+            return;
         }
+        let project = self.saved.playlist_current.clone().filter(|path| media::is_project(path));
+        let Some(project) = project else {
+            return self.start_loading(scene, &ids, Origin::Playlist, None);
+        };
+        let targets = ids.iter().map(|id| (id.clone(), scene.scaling)).collect();
+        let purpose = Purpose::Show { scene, targets, origin: Origin::Playlist };
+        self.spawn_load(purpose, None, move || media::show_project(Some(&project), &ids));
+    }
+
+    /// The other program is drawing now, so there is nothing to do here.
+    fn shown_elsewhere(&mut self, ticket: u64, targets: Vec<(String, Scaling)>) {
+        if let Some(rotation) = &mut self.rotation {
+            rotation.succeeded();
+        }
+        for (id, _) in targets {
+            let Some(screen) = self.screen_mut(&id).filter(|s| s.ticket <= ticket) else {
+                continue;
+            };
+            screen.ticket = ticket;
+            screen.current = None;
+            screen.change = None;
+            if !self.elsewhere.contains(&id) {
+                self.elsewhere.push(id);
+            }
+        }
+        self.close_unused();
+    }
+
+    /// Ends what was in front of the pictures that are drawn here now.
+    fn end_elsewhere(&mut self, targets: &[(String, Scaling)]) {
+        let is_target = |id: &String| targets.iter().any(|(target, _)| target == id);
+        let ended: Vec<_> = self.elsewhere.iter().filter(|id| is_target(id)).cloned().collect();
+        if ended.is_empty() {
+            return;
+        }
+        self.elsewhere.retain(|id| !is_target(id));
+        std::thread::spawn(move || {
+            // Until there is something behind it.
+            std::thread::sleep(Duration::from_millis(300));
+            if let Err(error) = media::show_project(None, &ended) {
+                crate::log!("{error}");
+            }
+        });
     }
 
     /// Stops rotating, and keeps what is on screen.
     fn stop_playlist(&mut self) {
         if let Some(rotation) = self.rotation.take() {
-            self.saved.remember(&rotation.scene());
+            if media::is_project(rotation.current()) {
+                // Whoever has it stopped knows how to bring it back.
+                let ids: Vec<_> =
+                    rotation.playlist.style.outputs.iter().map(|t| t.id.clone()).collect();
+                self.saved.forget(&ids);
+            } else {
+                self.saved.remember(&rotation.scene());
+            }
             self.saved.playlist = None;
             self.saved.playlist_current = None;
             self.save();
@@ -692,6 +747,12 @@ impl Engine {
                 continue;
             };
             match result {
+                Ok(Loaded::Elsewhere) => {
+                    let loading = self.loading.remove(index);
+                    if let Purpose::Show { targets, .. } = loading.purpose {
+                        self.shown_elsewhere(ticket, targets);
+                    }
+                }
                 Ok(loaded) => self.loading[index].result = Some(loaded),
                 Err(error) => {
                     let loading = self.loading.remove(index);
@@ -808,6 +869,7 @@ impl Engine {
                 scene.speed,
                 self.waker.clone(),
             )?)),
+            Loaded::Elsewhere => return Ok(()),
         };
         match origin {
             Origin::Request => {
@@ -847,7 +909,10 @@ impl Engine {
             }
             kind => kind,
         };
+        // Nobody would see it behind that.
+        let covered = targets.iter().any(|(id, _)| self.elsewhere.contains(id));
         let animate = origin != Origin::Reloaded
+            && !covered
             && kind != TransitionKind::Cut
             && scene.transition.duration_ms > 0;
 
@@ -877,6 +942,12 @@ impl Engine {
                 started: None,
             });
             screen.dirty = true;
+        }
+        // Everybody else who asks for something takes care of that.
+        if origin == Origin::Playlist {
+            self.end_elsewhere(targets);
+        } else {
+            self.elsewhere.retain(|id| !targets.iter().any(|(target, _)| target == id));
         }
         self.apply_volume(now);
         self.close_unused();
@@ -1093,6 +1164,7 @@ impl Engine {
             },
             #[cfg(feature = "video")]
             Loaded::Video(_) => return Err("Previews are made from still pictures.".into()),
+            Loaded::Elsewhere => return Err("Only another program can draw this.".into()),
         };
         let mut scene = Scene::new(Source::Color { color: String::new() });
         scene.effects.clone_from(&preview.effects);

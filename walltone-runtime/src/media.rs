@@ -18,6 +18,8 @@ pub enum Loaded {
     Video(crate::video::VideoStream),
     Shader(String),
     Color([f32; 3]),
+    /// Another program shows it.
+    Elsewhere,
 }
 
 /// Picks the largest useful size for an image given its own size, or `None` to
@@ -189,9 +191,66 @@ pub fn thumbnail(source: &Source, file: &Path, width: u32) -> Result<(), String>
     write().map_err(|error| format!("Could not write {}: {error}", file.display()))
 }
 
-/// Every file in `items` that can be shown, searching folders recursively.
+/// Whether this is the folder of a wallpaper made for Wallpaper Engine.
+pub fn is_project(path: &str) -> bool {
+    Path::new(path).join("project.json").is_file()
+}
+
+/// What can be shown of a project: the file of a video, or the folder of anything
+/// that `linux-wallpaperengine` can draw.
+fn project(folder: &str) -> Option<String> {
+    let text = std::fs::read(Path::new(folder).join("project.json")).ok()?;
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+    let project: serde_json::Value = serde_json::from_slice(text).ok()?;
+    match project["type"].as_str().unwrap_or("scene").to_lowercase().as_str() {
+        "video" => {
+            // It must not lead out of the folder.
+            let file = Path::new(project["file"].as_str()?);
+            let normal =
+                file.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+            let file = normal.then(|| Path::new(folder).join(file))?;
+            file.is_file().then(|| file.to_string_lossy().into_owned())
+        }
+        "scene" | "web" if cfg!(target_os = "linux") => Some(folder.into()),
+        _ => None,
+    }
+}
+
+/// Lets the app show these projects, because it knows how each of them was set up.
+/// Without one, it ends what it has started on these outputs.
+pub fn show_project(folder: Option<&str>, outputs: &[String]) -> Result<Loaded, String> {
+    let failed = |error: &dyn std::fmt::Display| format!("Could not show a scene: {error}");
+    let mut command = std::process::Command::new(app_binary());
+    match folder {
+        Some(folder) => command.args(["show-scene", folder]),
+        None => command.arg("end-scenes"),
+    };
+    let output = command.args(outputs).output().map_err(|error| failed(&error))?;
+    if output.status.success() {
+        return Ok(Loaded::Elsewhere);
+    }
+    Err(failed(&String::from_utf8_lossy(&output.stderr).trim()))
+}
+
+/// `WALLTONE_APP_BIN`, then next to the current executable, then `PATH`.
+fn app_binary() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("WALLTONE_APP_BIN") {
+        return path.into();
+    }
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("walltone-app"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| "walltone-app".into())
+}
+
+/// Everything in `items` that can be shown, searching folders recursively.
 pub fn expand(items: &[String]) -> Vec<String> {
     fn visit(path: &Path, out: &mut Vec<String>, depth: u32) {
+        if let Some(folder) = path.to_str().filter(|folder| is_project(folder)) {
+            // Its other files are parts of it, and not wallpapers.
+            return out.extend(project(folder));
+        }
         let Ok(entries) = std::fs::read_dir(path) else { return };
         let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
         paths.sort();
@@ -294,6 +353,33 @@ mod tests {
         let found = expand(&[dir.to_str().unwrap().into(), "/x/single.png".into()]);
         let names: Vec<_> = found.iter().map(|p| p.rsplit(['/', '\\']).next().unwrap()).collect();
         assert_eq!(names, ["a.mp4", "b.png", "c.jpg", "single.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn projects_are_one_wallpaper_each() {
+        let dir = std::env::temp_dir().join(format!("walltone-projects-{}", std::process::id()));
+        for (id, kind, file) in [
+            ("1", "Video", "clip.mp4"),
+            ("2", "scene", "scene.json"),
+            ("3", "video", "../1/clip.mp4"),
+            ("4", "application", "a.exe"),
+        ] {
+            let folder = dir.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["clip.mp4", "preview.jpg"] {
+                std::fs::write(folder.join(name), "").unwrap();
+            }
+            let text = format!(r#"{{"type":"{kind}","file":"{file}"}}"#);
+            std::fs::write(folder.join("project.json"), text).unwrap();
+        }
+        let text = |path: &str| dir.join(path).to_str().unwrap().to_string();
+        let mut expected = vec![text("1/clip.mp4")];
+        if cfg!(target_os = "linux") {
+            expected.push(text("2"));
+        }
+        assert_eq!(expand(&[text("")]), expected);
+        assert_eq!(expand(&[text("1"), text("4")]), expected[..1]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
