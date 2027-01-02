@@ -1,0 +1,19 @@
+[package]
+name = "walltone-scene"
+description = "Reads and draws Wallpaper Engine scenes"
+version.workspace = true
+# The shader translator needs it.
+edition = "2024"
+rust-version.workspace = true
+license = "GPL-3.0 AND MIT"
+
+[dependencies]
+image.workspace = true
+lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
+# The version wgpu uses, so that it takes the shaders as they are.
+naga = { version = "31", features = ["glsl-in"] }
+rayon = "1"
+serde_json.workspace = true
+
+[dev-dependencies]
+naga = { version = "31", features = ["spv-out", "hlsl-out", "msl-out"] }

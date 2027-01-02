@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["walltone-app", "walltone-protocol", "walltone-runtime"]
+members = ["walltone-app", "walltone-protocol", "walltone-runtime", "walltone-scene"]
 
 [workspace.package]
 version = "0.1.0"

@@ -58,6 +58,8 @@ rustPlatform.buildRustPackage {
       ../../walltone-runtime/Cargo.toml
       ../../walltone-runtime/build.rs
       ../../walltone-runtime/src
+      ../../walltone-scene/Cargo.toml
+      ../../walltone-scene/src
     ];
   };
 
