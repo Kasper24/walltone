@@ -21,6 +21,7 @@ rm -rf "$stage"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks" dist
 cp "$out/walltone-app" "$out/walltone-runtime" "$contents/MacOS"
 cp LICENSE "$contents/Resources"
+cp walltone-scene/src/shader/LICENSE-MIT "$contents/Resources/LICENSE.Lumenwall"
 sed -e "s/@VERSION@/$version/" -e "s/@SYSTEM@/$system.0/" packaging/macos/Info.plist \
   > "$contents/Info.plist"
 

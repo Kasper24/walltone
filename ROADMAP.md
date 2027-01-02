@@ -8,11 +8,8 @@ What does not work yet, what nobody has tried, and ideas for later. The ideas ar
 
 GNOME has no layer-shell, so Walltone puts X11 windows behind everything through Xwayland. That needs no extension, and worked with images on GNOME 51 with two screens. Still missing, in this order:
 
-1. **Wallpaper Engine scenes.** `linux-wallpaperengine` stops with "Failed to bind to required interfaces".
-    - Start it without `WAYLAND_DISPLAY`, with `XDG_SESSION_TYPE=x11` and `--window`, one process for each screen. Then mark its window as `_NET_WM_WINDOW_TYPE_DESKTOP`, remove the state "above", make it sticky and move it into place. This worked by hand on GNOME 51.
-    - Open: the window may flash at the start, two screens at once, and scenes that react to the mouse.
-2. **The overview** shows GNOME's own background. Walltone could set a still picture of the wallpaper there (`picture-uri` and `picture-uri-dark`), and put the old one back when it stops. The old one has to be saved to disk first.
-3. **Desktop icons**, as on Ubuntu and Zorin, may end up behind the wallpaper. Not tested. The state "below" together with the desktop type is known to cause it.
+1. **The overview** shows GNOME's own background. Walltone could set a still picture of the wallpaper there (`picture-uri` and `picture-uri-dark`), and put the old one back when it stops. The old one has to be saved to disk first.
+2. **Desktop icons**, as on Ubuntu and Zorin, may end up behind the wallpaper. Not tested. The state "below" together with the desktop type is known to cause it.
 
 Others who have solved parts of this:
 
@@ -20,13 +17,22 @@ Others who have solved parts of this:
 - [Hidamari](https://github.com/jeffshee/hidamari): videos through Xwayland, with a still for the overview
 - [Hanabi](https://github.com/jeffshee/gnome-ext-hanabi): videos with a GNOME extension, which also covers the overview
 
-An extension only for scenes is the way out if Xwayland turns out unreliable.
-
 ### Wallpaper Engine
 
-- Scenes and web pages need Linux. There is no such engine for Windows and macOS here yet.
-- Web pages have no options, because `linux-wallpaperengine` cannot pass them on.
-- Some scenes are drawn wrong. See [a second engine](#bigger) below.
+Walltone draws scenes itself. Compared with Wallpaper Engine, these parts are still missing, roughly in this order:
+
+- Particles such as snow, rain and dust
+- Characters that move with bones ("puppets")
+- Text, clocks and everything else that is done with scripts
+- Sound, and what moves with music
+- What follows the mouse
+- Cameras that move or shake
+- Lights
+- Videos inside scenes
+- Pictures that people can put into a scene
+- The glow of the "Ultra" setting
+
+**Web pages** cannot be shown at all. They need a browser, which should not become a part of everybody's wallpaper.
 
 ### Never tried for real
 
@@ -34,7 +40,7 @@ An extension only for scenes is the way out if Xwayland turns out unreliable.
 - Finding Steam on Windows and macOS
 - Dropping files on X11, Windows and macOS, and the trash on Windows and macOS
 - Pexels, Pixabay and Unsplash with real API keys
-- Pictures of scenes on X11
+- Scenes on Windows and macOS
 - GNOME's lock screen
 - The release workflow
 
@@ -44,8 +50,8 @@ An extension only for scenes is the way out if Xwayland turns out unreliable.
 
 - **Quick picker**: a strip of wallpapers opened with a keyboard shortcut, arrow keys and Enter to switch. Fits niri and other tiling compositors well.
 - **"All" tab in Discover** that searches every site with a working key at once. Sites take turns, pictures already shown never move, and it searches on Enter only, because Unsplash allows few requests an hour.
-- **A second engine**: [we-layerd](https://github.com/Aromatic05/we-layerd) for scenes where it is installed, and `linux-wallpaperengine` for web pages, X11 and everything else. In a test with 44 scenes it broke none, against 4, and drew more details right. It says it also runs on Windows and macOS. It is GPL-2.0, so it has to stay a separate program.
-- **Tell which Workshop wallpapers work on Linux** before downloading them.
+- **Live previews**: scenes that play in the window itself, in the viewer and where the mouse points.
+- **Tell which Workshop wallpapers Walltone can show**, and what would be missing, before downloading them.
 
 ### Looks
 

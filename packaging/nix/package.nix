@@ -16,7 +16,6 @@
   libxi,
   libxkbcommon,
   libxrandr,
-  linux-wallpaperengine,
   vulkan-loader,
   wayland,
 }:
@@ -83,6 +82,7 @@ rustPlatform.buildRustPackage {
   postInstall = lib.optionalString isLinux ''
     install -Dm644 walltone-app/walltone-app.desktop -t $out/share/applications
     install -Dm644 assets/icon.png $out/share/pixmaps/walltone.png
+    install -Dm644 -t $out/share/licenses/walltone walltone-scene/src/shader/LICENSE-MIT
     install -Dm644 assets/icon.svg $out/share/icons/hicolor/scalable/apps/walltone.svg
   '';
 
@@ -94,18 +94,16 @@ rustPlatform.buildRustPackage {
     done
     wrapProgram $out/bin/walltone-app \
       --set-default WALLTONE_LAUNCHER walltone-app \
-      --suffix PATH : ${
-        lib.makeBinPath [
-          fontconfig
-          linux-wallpaperengine
-        ]
-      }
+      --suffix PATH : ${lib.makeBinPath [ fontconfig ]}
   '';
 
   meta = {
     description = "Wallpaper and theme manager, with its wallpaper daemon";
     homepage = "https://github.com/Kasper24/walltone";
-    license = lib.licenses.gpl3Only;
+    license = with lib.licenses; [
+      gpl3Only
+      mit
+    ];
     mainProgram = "walltone-app";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
   };

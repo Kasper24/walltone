@@ -29,6 +29,9 @@ pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
     adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC
 }
 
+/// Room for expressions that are nested as deeply as a shader may have them.
+const STACK: usize = 64 << 20;
+
 /// What changes from frame to frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Moment {
@@ -83,22 +86,42 @@ pub struct Renderer {
     actions: Vec<Action>,
     frame: wgpu::Buffer,
     screen: Vec2,
+    moves: bool,
     /// What couldn't be drawn, in words.
     pub problems: Vec<String>,
 }
 
 impl Renderer {
-    /// Prepares a scene for a picture of this size. This can take a second, so it shouldn't be
-    /// done where something else is waiting.
+    /// Prepares a scene for pictures of some sizes, which can depend on the size of the scene.
+    /// They share whatever they can. This can take a second, so it shouldn't be done where
+    /// something else is waiting.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         files: &dyn Files,
         settings: &Settings,
-        size: [u32; 2],
-    ) -> Result<Self> {
+        sizes: impl FnOnce(Vec2) -> Vec<[u32; 2]> + Send,
+    ) -> Result<Vec<Self>> {
+        let threads = rayon::ThreadPoolBuilder::new().stack_size(STACK).build();
+        let threads = threads.map_err(|e| Error::new(e.to_string()))?;
+        threads.install(|| {
+            let full = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let renderers = Self::prepare(device, queue, files, settings, sizes);
+            match pollster::block_on(full.pop()) {
+                Some(_) => Err(Error::new("it needs more graphics memory than there is")),
+                None => renderers,
+            }
+        })
+    }
+
+    fn prepare(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        files: &dyn Files,
+        settings: &Settings,
+        sizes: impl FnOnce(Vec2) -> Vec<[u32; 2]>,
+    ) -> Result<Vec<Self>> {
         let mut scene = Scene::read(files, settings)?;
-        let screen = Vec2::new(size[0].max(1) as f32, size[1].max(1) as f32);
         let largest = device.limits().max_texture_dimension_2d;
         let size_of = |name: &str| {
             let file = files.read(&format!("materials/{name}.tex"))?;
@@ -108,44 +131,68 @@ impl Renderer {
                 None => Vec2::new(texture.used_width as f32, texture.used_height as f32),
             })
         };
-        let plan = plan::plan(files, &scene, screen, largest, &size_of);
-        // Without a size of its own, the scene is as large as its first layer.
-        scene.size = scene.size.or(plan.layers.first().map(|layer| layer.size));
+        let size = scene.size.unwrap_or_else(|| {
+            // Without a size of its own, the scene is as large as its first layer.
+            let screen = Vec2::new(1920.0, 1080.0);
+            let plan = plan::plan(files, &scene, screen, largest, &size_of);
+            plan.layers.first().map_or(screen, |layer| layer.size)
+        });
+        scene.size = Some(size);
         let mut builder = Builder {
             device,
             queue,
             files,
             settings,
-            targets: plan
-                .targets
-                .iter()
-                .map(|t| target(device, t.size, gpu_format(t.format)))
-                .collect(),
+            translator: Translator::new(files),
+            targets: Vec::new(),
             pictures: HashMap::new(),
             samplers: HashMap::new(),
             setups: HashMap::new(),
             blank: blank(device, queue),
-            frame: device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: FRAME_BLOCK,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-            problems: plan.problems,
+            frame: frame(device),
+            problems: Vec::new(),
         };
-        let actions = builder.actions(&plan.steps, &plan.layers, largest);
-        let Builder { targets, frame, problems, .. } = builder;
-        Ok(Renderer {
-            device: device.clone(),
-            queue: queue.clone(),
-            layers: plan.layers,
-            scene,
-            targets,
-            actions,
-            frame,
-            screen,
-            problems,
-        })
+        let renderer = |size: [u32; 2]| {
+            let screen = Vec2::new(size[0].max(1) as f32, size[1].max(1) as f32);
+            let plan = plan::plan(files, &scene, screen, largest, &size_of);
+            let targets = plan.targets.iter().map(|t| target(device, t.size, gpu_format(t.format)));
+            builder.targets = targets.collect();
+            builder.frame = frame(device);
+            builder.problems = plan.problems;
+            let actions = builder.actions(&plan.steps, &plan.layers, largest);
+            let moves = actions.iter().any(|action| match action {
+                Action::Draw(ready) => ready.animated.is_some() || ready.round.moves(),
+                Action::Copy { .. } => false,
+            });
+            Renderer {
+                device: device.clone(),
+                queue: queue.clone(),
+                layers: plan.layers,
+                scene: scene.clone(),
+                targets: std::mem::take(&mut builder.targets),
+                actions,
+                frame: builder.frame.clone(),
+                screen,
+                moves,
+                problems: std::mem::take(&mut builder.problems),
+            }
+        };
+        Ok(sizes(size).into_iter().map(renderer).collect())
+    }
+
+    /// How large the scene was made.
+    pub fn scene_size(&self) -> Vec2 {
+        self.scene.size.unwrap_or(self.screen)
+    }
+
+    /// How large the picture is.
+    pub fn size(&self) -> [u32; 2] {
+        self.targets[SCENE].size
+    }
+
+    /// Whether one frame can look different from another.
+    pub fn moves(&self) -> bool {
+        self.moves
     }
 
     /// The picture that [`Renderer::draw`] draws into.
@@ -338,6 +385,16 @@ fn target(device: &wgpu::Device, size: [u32; 2], format: TextureFormat) -> Targe
     Target { texture, view, size }
 }
 
+/// Room for the values that are the same for a whole frame.
+fn frame(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: FRAME_BLOCK,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// What a shader sees in a slot without a picture: nothing, in two and in three dimensions.
 fn blank(device: &wgpu::Device, queue: &wgpu::Queue) -> [wgpu::TextureView; 2] {
     [wgpu::TextureDimension::D2, wgpu::TextureDimension::D3].map(|dimension| {
@@ -375,6 +432,7 @@ struct Builder<'a> {
     queue: &'a wgpu::Queue,
     files: &'a dyn Files,
     settings: &'a Settings,
+    translator: Translator<'a>,
     targets: Vec<Target>,
     pictures: HashMap<String, Option<Arc<Picture>>>,
     samplers: HashMap<(bool, bool), wgpu::Sampler>,
@@ -386,7 +444,6 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn actions(&mut self, steps: &[Step], layers: &[plan::Placed], largest: u32) -> Vec<Action> {
-        let translator = Translator::new(self.files);
         let draws: Vec<&Draw> = steps
             .iter()
             .filter_map(|step| match step {
@@ -394,8 +451,8 @@ impl Builder<'_> {
                 _ => None,
             })
             .collect();
-        let requests: Vec<_> = draws.iter().map(|d| d.pass.request(&translator)).collect();
-        let shaders = translator.load_all(&requests);
+        let requests: Vec<_> = draws.iter().map(|d| d.pass.request(&self.translator)).collect();
+        let shaders = self.translator.load_all(&requests);
 
         // Pictures that might be needed, unpacked on all processors.
         let mut names: HashSet<&str> = HashSet::new();
@@ -408,7 +465,8 @@ impl Builder<'_> {
             }
         }
         names.retain(|name| {
-            !name.is_empty() && !name.starts_with("_rt_") && !name.starts_with("_alias_")
+            let is_file = !name.starts_with("_rt_") && !name.starts_with("_alias_");
+            !name.is_empty() && is_file && !self.pictures.contains_key(*name)
         });
         let names: Vec<&str> = names.into_iter().collect();
         for names in names.chunks(rayon::current_num_threads() * 2) {
@@ -483,7 +541,16 @@ impl Builder<'_> {
                     }
                 }
             }
-            actions.push(Action::Draw(Box::new(self.ready(draw, &shader, &sources, layers))));
+            // A shader the GPU refuses only costs its own layer.
+            let errors = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let ready = self.ready(draw, &shader, &sources, layers);
+            match pollster::block_on(errors.pop()) {
+                Some(e) => {
+                    let e: String = e.to_string().chars().take(300).collect();
+                    self.problems.push(format!("shader {}: {e}", draw.pass.shader));
+                }
+                None => actions.push(Action::Draw(Box::new(ready))),
+            }
         }
         actions
     }

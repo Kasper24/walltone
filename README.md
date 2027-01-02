@@ -22,7 +22,7 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
   - Static images (JPG, PNG, WebP, etc.)
   - Video wallpapers (MP4, MKV, WebM), with sound if you want it
   - Shaders, built in or your own
-  - Scenes, web pages and videos from Wallpaper Engine
+  - Scenes and videos from Wallpaper Engine, drawn by Walltone itself
 
 - **Transitions and effects:**
   - Fade, wipe, slide, circle, wave, burn, ripple, glitch and more between wallpapers
@@ -48,7 +48,8 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
   - Search the Steam Workshop without an API key or an account
   - Previews move when you point at them, and everything you already have is marked
   - What you subscribe to in Steam shows up in the library by itself
-  - Change what the creator of a scene lets you change, such as its colors, clock, rain or music
+  - Change what the creator of a scene lets you change, such as its colors
+  - Transitions, effects and every way of scaling work with scenes too
   - Download wallpapers without any other program: log in once by scanning a code with the Steam app on your phone
 
 - **Multi-Monitor Support:**
@@ -56,8 +57,7 @@ Walltone comes as two programs, both written in Rust. They are also meant for Wi
   - Scaling options, and one picture across all of them
 
 - **Dynamic Controls:**
-  - Video: mute, scaling, etc.
-  - Wallpaper Engine: volume, FPS, audio, parallax, fullscreen pause, texture clamping
+  - Sound, speed, scaling and the frame rate
   - Remembered for each wallpaper
 
 - **Playlists:**
@@ -100,9 +100,8 @@ Windows and macOS warn about programs from people who do not pay for a certifica
 `More info` → `Run anyway`. On macOS, open it once, and then allow it in `System Settings` → `Privacy & Security`.
 
 On Linux it needs X11, or a Wayland compositor with `wlr-layer-shell` (niri, Hyprland, Sway, KDE Plasma and others).
-Scenes and web pages from Wallpaper Engine also need
-[`linux-wallpaperengine`](https://github.com/Almamu/linux-wallpaperengine) in the `PATH`, which only the Nix and Arch
-packages bring along. Its videos work without that, on every system.
+Scenes from Wallpaper Engine need files from your own copy of it, and some of what they can do
+[is still missing](ROADMAP.md#wallpaper-engine). Its web pages cannot be shown yet.
 
 ---
 
@@ -197,8 +196,8 @@ Your daily workflow is a simple three-step process:
 2. **Preview and Configure**:
     - **Click** any wallpaper to open it.
     - **Assign** the wallpaper to specific monitors and adjust scaling options.
-    - **Tweak** dynamic controls like volume or FPS for video and Wallpaper Engine content.
-    - **Switch** to `Options` for what only this scene has. Web pages have no such options, because `linux-wallpaperengine` can't pass them on.
+    - **Tweak** what moves, such as its speed, or the sound of a video.
+    - **Switch** to `Options` for what only this scene has.
 
 3. **Apply and Generate a Theme**:
     - **Apply** the wallpaper to your selected displays.
@@ -210,8 +209,8 @@ Your daily workflow is a simple three-step process:
 The wallpaper has to be started again when you log in. Either turn on `Settings` →
 `Bring the wallpaper back when I log in`, or have your compositor run one of these:
 
-- `walltone-app restore` brings back whatever was showing, including Wallpaper Engine
-- `walltone-runtime daemon` does the same without Wallpaper Engine
+- `walltone-runtime daemon` brings back whatever was showing
+- `walltone-app restore` does the same, and also works with scenes that were set up with a version before Walltone drew them itself
 
 ### Templates
 
@@ -237,6 +236,7 @@ The wallpaper has to be started again when you log in. Either turn on `Settings`
 ├── walltone-app/                # The window, made with egui
 ├── walltone-protocol/           # Messages between the app and the daemon
 ├── walltone-runtime/            # The wallpaper daemon and its command line
+├── walltone-scene/              # Reads and draws the scenes of Wallpaper Engine
 ├── packaging/                   # Packages for Linux, Windows and macOS
 └── README.md                    # This file
 ```
@@ -293,3 +293,7 @@ The earlier Electron app is kept in the branch [`legacy-electron`](https://githu
 ## 📝 License
 
 This project is licensed under the GPL License - see the [LICENSE](LICENSE) file for details.
+What translates the shaders of scenes comes from [Lumenwall](https://github.com/simnJS/lumenwall), under the
+[MIT license](walltone-scene/src/shader/LICENSE-MIT).
+
+Walltone is not related to Wallpaper Engine or its makers.

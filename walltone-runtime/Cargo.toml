@@ -15,6 +15,7 @@ audio = ["video", "dep:cpal"]
 
 [dependencies]
 walltone-protocol.workspace = true
+walltone-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
@@ -22,6 +23,7 @@ dirs.workspace = true
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 interprocess = "2.2"
+jiff = "1"
 bytemuck = { version = "1", features = ["derive"] }
 cpal = { version = "0.18", optional = true }
 fast_image_resize = { version = "6", features = ["image"] }

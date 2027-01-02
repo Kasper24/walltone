@@ -6,7 +6,6 @@ use super::slider::Slider;
 use super::style::{self, choice, palette, row};
 use super::{icons, App, Selection};
 use crate::api::{self, Facts, Problem, Stop};
-use crate::engine::Clamping;
 use crate::events::Event;
 use crate::library::{Kind, Wallpaper};
 use crate::theme::color::Color;
@@ -506,32 +505,6 @@ pub fn effect_controls(ui: &mut Ui, effects: &mut Vec<Effect>) {
     {
         effects.clear();
     }
-}
-
-pub fn engine_controls(ui: &mut Ui, options: &mut crate::engine::Options) {
-    let mut on = !options.silent;
-    style::switch(ui, &mut on, "Play the sound of the scene");
-    options.silent = !on;
-    if !options.silent {
-        row(ui, "Volume", |ui| ui.add(Slider::new(&mut options.volume, 0..=100).suffix(" %")));
-    }
-    row(ui, "Frame rate", |ui| ui.add(Slider::new(&mut options.fps, 5..=144)));
-    egui::CollapsingHeader::new("More").id_salt("engine").show(ui, |ui| {
-        row(ui, "Edges", |ui| {
-            choice(ui, "clamping", &mut options.clamping, &Clamping::ALL, |c| {
-                style::title(c.name())
-            });
-        });
-        for (value, text) in [
-            (&mut options.no_automute, "Keep the sound on when other programs play some"),
-            (&mut options.no_audio_processing, "Do not react to music"),
-            (&mut options.disable_mouse, "Ignore the mouse"),
-            (&mut options.disable_parallax, "No parallax"),
-            (&mut options.no_fullscreen_pause, "Keep running behind fullscreen windows"),
-        ] {
-            style::switch(ui, value, text);
-        }
-    });
 }
 
 /// A colour as text and as a picker.

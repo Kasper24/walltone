@@ -28,6 +28,7 @@ done
 cp assets/icon.png "$stage/walltone.png"
 cp assets/icon.svg "$stage/walltone.svg"
 cp walltone-app/walltone-app.desktop LICENSE "$stage"
+cp walltone-scene/src/shader/LICENSE-MIT "$stage/LICENSE.Lumenwall"
 cp "$FFMPEG_DIR/LICENSE.txt" "$stage/LICENSE.FFmpeg"
 
 tar czf "dist/$name.tar.gz" -C target/package "$name"

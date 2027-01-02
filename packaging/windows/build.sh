@@ -20,6 +20,7 @@ for library in avcodec avformat avutil swresample swscale; do
   cp "$FFMPEG_DIR/bin/$library"-*.dll "$stage"
 done
 cp LICENSE "$stage/LICENSE.txt"
+cp walltone-scene/src/shader/LICENSE-MIT "$stage/LICENSE.Lumenwall.txt"
 cp "$FFMPEG_DIR/LICENSE.txt" "$stage/LICENSE.FFmpeg.txt"
 
 rm -f "dist/$name.zip"

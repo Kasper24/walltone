@@ -3,14 +3,12 @@
 use crate::theme::color::Color;
 use serde_json::Value;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// What was changed, by the key of the option. The text is what
-/// `linux-wallpaperengine` understands.
-pub type Changes = BTreeMap<String, String>;
+/// What was changed, by the key of the option.
+pub type Changes = walltone_protocol::Properties;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
@@ -18,8 +16,6 @@ pub struct Choice {
     pub label: String,
     pub control: Control,
     condition: Option<Condition>,
-    /// The engine would show another colour than the one it was made with.
-    misread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +83,7 @@ impl Choice {
                 Control::List { value: plain(value)?, options: options.collect() }
             }
             "textinput" => Control::Text(value.as_str().unwrap_or_default().into()),
-            // Files, which the engine would not load, and shortcuts.
+            // Files and shortcuts, which scenes get nothing from here.
             _ => return None,
         };
         let condition = raw["condition"].as_str().and_then(Condition::parse);
@@ -96,11 +92,7 @@ impl Choice {
             return None;
         }
         let label = if label.is_empty() { readable(key) } else { label };
-        // White is written as `1 1 1`, which the engine takes for nearly black:
-        // without a point it expects numbers up to 255.
-        let misread = matches!(&control, Control::Color(color) if color.to_bytes() != [0; 3])
-            && !value.as_str().unwrap_or_default().contains('.');
-        Some(Self { key: key.into(), label, control, condition, misread })
+        Some(Self { key: key.into(), label, control, condition })
     }
 
     /// With what was changed about it.
@@ -139,8 +131,6 @@ impl Control {
             Self::Switch(on) => on.to_string(),
             Self::Slider { value, decimals, .. } => format!("{value:.decimals$}"),
             Self::Color(color) => {
-                // Without a point it would be a number up to 255, and with a # the
-                // engine mixes up the channels.
                 let [r, g, b] = color.to_bytes().map(|byte| f64::from(byte) / 255.0);
                 format!("{r:.5} {g:.5} {b:.5}")
             }
@@ -157,16 +147,6 @@ impl Control {
             Self::Heading | Self::Note | Self::Color(_) => Operand::Text(String::new()),
         }
     }
-}
-
-/// What the engine has to be told about the scene in a folder, so that it looks
-/// like it was made and with these changes.
-pub fn for_engine(folder: &Path, changes: &Changes) -> Changes {
-    let misread = read(folder).into_iter().filter(|choice| choice.misread);
-    let mut all: Changes =
-        misread.filter_map(|choice| Some((choice.key, choice.control.text()?))).collect();
-    all.extend(changes.clone());
-    all
 }
 
 /// Everything that can be changed about the scene in a folder.
@@ -528,23 +508,6 @@ mod tests {
         assert_eq!(names(&changes), ["about", "clock", "size", "mode"]);
         changes = [("mode".into(), "2".into())].into();
         assert_eq!(names(&changes), ["about", "clock", "mode", "moon"]);
-    }
-
-    #[test]
-    fn colors_the_engine_would_misread() {
-        let folder = std::env::temp_dir().join(format!("walltone-colors-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let color = |value: &str| json!({ "type": "color", "text": "A", "value": value });
-        let project = json!({ "general": { "properties": {
-            "white": color("1 1 1"), "black": color("0 0 0"), "red": color("1 0.0 0"),
-            "blue": color("0 0 1"), "schemecolor": color("1 1 1"),
-        } } });
-        std::fs::write(folder.join("project.json"), project.to_string()).unwrap();
-        let changes = Changes::from([("blue".into(), "changed".into())]);
-        let all = for_engine(&folder, &changes);
-        let expected = [("blue", "changed"), ("white", "1.00000 1.00000 1.00000")];
-        assert_eq!(all, expected.map(|(key, text)| (key.into(), text.into())).into());
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

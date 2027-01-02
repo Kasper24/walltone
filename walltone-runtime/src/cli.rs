@@ -9,7 +9,7 @@ use walltone_protocol::{
     TransitionKind,
 };
 
-/// Image, video and shader wallpapers for Wayland, X11, Windows and macOS.
+/// Image, video, shader and Wallpaper Engine wallpapers for Wayland, X11, Windows and macOS.
 ///
 /// Commands talk to a background daemon, which is started when needed and
 /// brings back the last wallpaper by itself. Run `walltone-runtime daemon` when
@@ -27,7 +27,8 @@ enum Command {
     Daemon,
     /// Show a wallpaper
     Set {
-        /// An image, video or .wgsl file, `builtin:NAME`, or a `#rrggbb` colour
+        /// An image, video or .wgsl file, the folder of a Wallpaper Engine scene, `builtin:NAME`,
+        /// or a `#rrggbb` colour
         source: String,
         #[command(flatten)]
         style: Style,
@@ -40,7 +41,7 @@ enum Command {
         /// Play this video with sound, whatever the global setting
         #[arg(long)]
         sound: bool,
-        /// Playback rate for videos and shaders
+        /// Playback rate for everything that moves
         #[arg(long, default_value_t = 1.0, value_name = "RATE")]
         speed: f32,
     },
@@ -67,9 +68,9 @@ enum Command {
         /// Only from these outputs
         outputs: Vec<String>,
     },
-    /// Freeze videos and shaders
+    /// Freeze everything that moves
     Pause,
-    /// Continue videos and shaders
+    /// Continue after a pause
     Resume,
     /// Pause or resume
     Toggle,
@@ -84,6 +85,9 @@ enum Command {
         pause_on_battery: Option<bool>,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=240))]
         shader_fps: Option<u32>,
+        /// The `assets` folder of Wallpaper Engine, which its scenes need
+        #[arg(long, value_name = "FOLDER")]
+        scene_assets: Option<String>,
     },
     /// List the connected displays
     Outputs {
@@ -320,17 +324,20 @@ pub fn run() -> Result<(), String> {
             }
             return Ok(());
         }
-        Command::Config { volume, mute, pause_on_battery, shader_fps } => {
+        Command::Config { volume, mute, pause_on_battery, shader_fps, scene_assets } => {
             let config: Config = query(Request::Configure(ConfigPatch {
                 volume: volume.map(|v| f32::from(v) / 100.0),
                 mute,
                 pause_on_battery,
                 shader_fps,
+                scene_assets: scene_assets.as_deref().map(absolute).transpose()?,
             }))?;
             print(&format!("volume            {:.0}", config.volume * 100.0));
             print(&format!("mute              {}", config.mute));
             print(&format!("pause-on-battery  {}", config.pause_on_battery));
             print(&format!("shader-fps        {}", config.shader_fps));
+            let assets = config.scene_assets.as_deref().unwrap_or("not set");
+            print(&format!("scene-assets      {assets}"));
             return Ok(());
         }
         Command::Stop => {
@@ -359,6 +366,7 @@ pub fn run() -> Result<(), String> {
             items: items.iter().map(|item| absolute(item)).collect::<Result<_, _>>()?,
             interval_secs: every,
             shuffle,
+            properties: Default::default(),
             style: style.into_playlist_style(),
         }),
         Command::Preview { source: value, file, size: (width, height), look } => {
@@ -375,7 +383,7 @@ pub fn run() -> Result<(), String> {
         Command::Next => Request::Next,
         Command::Prev => Request::Previous,
         Command::StopPlaylist => Request::StopPlaylist,
-        Command::Clear { outputs } => Request::Clear { outputs, after_ms: 0 },
+        Command::Clear { outputs } => Request::Clear { outputs },
         Command::Pause => Request::Pause { paused: Some(true) },
         Command::Resume => Request::Pause { paused: Some(false) },
         Command::Toggle => Request::Pause { paused: None },

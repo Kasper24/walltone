@@ -101,6 +101,13 @@ pub fn largest_use(
     Some((largest.0.ceil() as u32, largest.1.ceil() as u32))
 }
 
+/// Shrinks a size to what a texture can hold, keeping its shape.
+pub fn fit_texture((width, height): (u32, u32), max: u32) -> (u32, u32) {
+    let scale = (f64::from(max) / f64::from(width.max(height).max(1))).min(1.0);
+    let scaled = |v: u32| ((f64::from(v) * scale) as u32).clamp(1, max);
+    (scaled(width), scaled(height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

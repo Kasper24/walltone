@@ -3,8 +3,8 @@
 
 use fast_image_resize as fir;
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
-use std::path::Path;
-use walltone_protocol::{parse_color, Source, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
+use std::path::{Path, PathBuf};
+use walltone_protocol::{parse_color, Properties, Source, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 
 pub const BUILTIN_SHADERS: [(&str, &str); 3] = [
     ("aurora", include_str!("shaders/aurora.wgsl")),
@@ -18,8 +18,16 @@ pub enum Loaded {
     Video(crate::video::VideoStream),
     Shader(String),
     Color([f32; 3]),
-    /// Another program shows it.
-    Elsewhere,
+    /// A scene that the GPU does not know yet.
+    Scene(crate::scene::Project),
+    Prepared(crate::scene::Prepared),
+}
+
+/// What it takes to load a wallpaper.
+pub struct Needs {
+    pub limit: SizeLimit,
+    /// The files that all scenes share.
+    pub assets: Option<PathBuf>,
 }
 
 /// Picks the largest useful size for an image given its own size, or `None` to
@@ -36,6 +44,9 @@ pub fn resolve(source: &Source) -> Result<Source, String> {
         return Ok(Source::Shader { path: path.clone() });
     }
     let path = path.clone();
+    if is_project(&path) {
+        return project(&path);
+    }
     let extension = extension(&path);
     if extension == "wgsl" {
         Ok(Source::Shader { path })
@@ -54,12 +65,16 @@ fn extension(path: &str) -> String {
     Path::new(path).extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase())
 }
 
-pub fn load(source: &Source, limit: &SizeLimit) -> Result<Loaded, String> {
+pub fn load(source: &Source, needs: &Needs) -> Result<Loaded, String> {
     match source {
-        Source::Auto { .. } => load(&resolve(source)?, limit),
-        Source::Image { path } => load_image(path, limit).map(Loaded::Image),
+        Source::Auto { .. } => load(&resolve(source)?, needs),
+        Source::Image { path } => load_image(path, &needs.limit).map(Loaded::Image),
         Source::Video { path } => load_video(path),
         Source::Shader { path } => load_shader(path).map(Loaded::Shader),
+        Source::Scene { path, properties } => {
+            crate::scene::Project::open(path, needs.assets.as_deref(), properties)
+                .map(Loaded::Scene)
+        }
         Source::Color { color } => parse_color(color)
             .map(Loaded::Color)
             .ok_or_else(|| format!("{color} is not a colour like #1e1e2e.")),
@@ -67,12 +82,12 @@ pub fn load(source: &Source, limit: &SizeLimit) -> Result<Loaded, String> {
 }
 
 /// Like [`load`], but gives a single picture of a video rather than playing it.
-pub fn load_still(source: &Source, limit: &SizeLimit) -> Result<Loaded, String> {
+pub fn load_still(source: &Source, needs: &Needs) -> Result<Loaded, String> {
     match resolve(source)? {
         // Many clips open on black, so look a little way in.
         #[cfg(feature = "video")]
         Source::Video { path } => crate::video::frame_at(&path, 1.0).map(Loaded::Image),
-        source => load(&source, limit),
+        source => load(&source, needs),
     }
 }
 
@@ -154,11 +169,12 @@ fn shrink(image: RgbaImage, width: u32, height: u32) -> RgbaImage {
 
 /// Writes a JPEG that is at most `width` pixels wide.
 pub fn thumbnail(source: &Source, file: &Path, width: u32) -> Result<(), String> {
-    let limit: SizeLimit = Box::new(move |size| {
+    let limit = move |size: (u32, u32)| {
         (size.0 > width)
             .then(|| (width, (u64::from(size.1) * u64::from(width) / u64::from(size.0)) as u32))
-    });
-    let Loaded::Image(mut picture) = load_still(source, &limit)? else {
+    };
+    let needs = Needs { limit: Box::new(limit), assets: None };
+    let Loaded::Image(mut picture) = load_still(source, &needs)? else {
         return Err(format!("There is no still picture of {}.", source.label()));
     };
     if let Some((width, height)) = limit(picture.dimensions()) {
@@ -196,52 +212,28 @@ pub fn is_project(path: &str) -> bool {
     Path::new(path).join("project.json").is_file()
 }
 
-/// What can be shown of a project: the file of a video, or the folder of anything
-/// that `linux-wallpaperengine` can draw.
-fn project(folder: &str) -> Option<String> {
-    let text = std::fs::read(Path::new(folder).join("project.json")).ok()?;
+/// What a project shows.
+fn project(folder: &str) -> Result<Source, String> {
+    let bad = |error: &dyn std::fmt::Display| format!("Could not open {folder}: {error}");
+    let text = std::fs::read(Path::new(folder).join("project.json")).map_err(|e| bad(&e))?;
     let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
-    let project: serde_json::Value = serde_json::from_slice(text).ok()?;
+    let project: serde_json::Value = serde_json::from_slice(text).map_err(|e| bad(&e))?;
     match project["type"].as_str().unwrap_or("scene").to_lowercase().as_str() {
         "video" => {
             // It must not lead out of the folder.
-            let file = Path::new(project["file"].as_str()?);
+            let file = Path::new(project["file"].as_str().unwrap_or_default());
             let normal =
                 file.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-            let file = normal.then(|| Path::new(folder).join(file))?;
-            file.is_file().then(|| file.to_string_lossy().into_owned())
+            let file = Path::new(folder).join(file);
+            if !normal || !file.is_file() {
+                return Err(bad(&"its video is missing"));
+            }
+            Ok(Source::Video { path: file.to_string_lossy().into_owned() })
         }
-        "scene" | "web" if cfg!(target_os = "linux") => Some(folder.into()),
-        _ => None,
+        "scene" => Ok(Source::Scene { path: folder.into(), properties: Properties::new() }),
+        "web" => Err("Walltone cannot show web pages as wallpapers yet.".into()),
+        kind => Err(bad(&format!("it is of the kind {kind}, which Walltone cannot show"))),
     }
-}
-
-/// Lets the app show these projects, because it knows how each of them was set up.
-/// Without one, it ends what it has started on these outputs.
-pub fn show_project(folder: Option<&str>, outputs: &[String]) -> Result<Loaded, String> {
-    let failed = |error: &dyn std::fmt::Display| format!("Could not show a scene: {error}");
-    let mut command = std::process::Command::new(app_binary());
-    match folder {
-        Some(folder) => command.args(["show-scene", folder]),
-        None => command.arg("end-scenes"),
-    };
-    let output = command.args(outputs).output().map_err(|error| failed(&error))?;
-    if output.status.success() {
-        return Ok(Loaded::Elsewhere);
-    }
-    Err(failed(&String::from_utf8_lossy(&output.stderr).trim()))
-}
-
-/// `WALLTONE_APP_BIN`, then next to the current executable, then `PATH`.
-fn app_binary() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("WALLTONE_APP_BIN") {
-        return path.into();
-    }
-    std::env::current_exe()
-        .ok()
-        .map(|exe| exe.with_file_name("walltone-app"))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| "walltone-app".into())
 }
 
 /// Everything in `items` that can be shown, searching folders recursively.
@@ -249,7 +241,7 @@ pub fn expand(items: &[String]) -> Vec<String> {
     fn visit(path: &Path, out: &mut Vec<String>, depth: u32) {
         if let Some(folder) = path.to_str().filter(|folder| is_project(folder)) {
             // Its other files are parts of it, and not wallpapers.
-            return out.extend(project(folder));
+            return out.extend(project(folder).ok().map(|source| source.label().to_string()));
         }
         let Ok(entries) = std::fs::read_dir(path) else { return };
         let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
@@ -304,13 +296,11 @@ mod tests {
         let path = dir.join("a.png");
         RgbaImage::from_pixel(400, 200, image::Rgba([10, 200, 30, 255])).save(&path).unwrap();
         let source = Source::Image { path: path.to_str().unwrap().into() };
-        let load_at = |size| {
-            let limit: SizeLimit = Box::new(move |_| size);
-            match load(&source, &limit) {
+        let load_at =
+            |size| match load(&source, &Needs { limit: Box::new(move |_| size), assets: None }) {
                 Ok(Loaded::Image(image)) => (image.dimensions(), image.get_pixel(5, 5).0),
                 _ => panic!("did not load as an image"),
-            }
-        };
+            };
         let green = [10, 200, 30, 255];
         assert_eq!(load_at(Some((100, 50))), ((100, 50), green));
         assert_eq!(load_at(Some((4000, 2000))), ((400, 200), green));
@@ -375,11 +365,12 @@ mod tests {
         }
         let text = |path: &str| dir.join(path).to_str().unwrap().to_string();
         let clip = dir.join("1").join("clip.mp4");
-        let mut expected = vec![clip.to_str().unwrap().to_string()];
-        if cfg!(target_os = "linux") {
-            expected.push(text("2"));
-        }
+        let expected = [clip.to_str().unwrap().to_string(), text("2")];
         assert_eq!(expand(&[text("")]), expected);
+        let scene = Source::Scene { path: text("2"), properties: Default::default() };
+        assert_eq!(auto(&text("2")), Ok(scene));
+        assert_eq!(auto(&text("1")), Ok(Source::Video { path: expected[0].clone() }));
+        assert!(auto(&text("4")).unwrap_err().contains("application"));
         assert_eq!(expand(&[text("1"), text("4")]), expected[..1]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -28,7 +28,7 @@ use crate::events::{Event, Jobs};
 use crate::library::{Kind, Wallpaper};
 use crate::service::Service;
 use crate::settings::{Settings, Store};
-use crate::steam_here::Steam;
+use crate::steam_here::{self, Steam};
 use actions::Marks;
 use backdrop::{Backdrop, Strength};
 use details::{Download, ThemeState};
@@ -99,8 +99,6 @@ pub struct App {
     status: Option<Box<Status>>,
     /// Wallpapers that are on some screen.
     active: HashSet<PathBuf>,
-    /// Names of those that the daemon does not draw.
-    scenes: Vec<String>,
     /// One that is on the screen, which gives everything its colours.
     current: Option<Arc<Wallpaper>>,
     shelves: HashMap<Kind, Shelf>,
@@ -130,7 +128,7 @@ pub struct App {
     /// The playlist that wallpapers are being picked for.
     adding: Option<List>,
     /// What the running playlist was last told.
-    followed: Option<crate::settings::Playlist>,
+    followed: Option<playlists::Followed>,
     naming: Option<Naming>,
     /// Once the look of what is playing was taken over.
     styled: Option<()>,
@@ -194,7 +192,6 @@ impl App {
             http,
             status: None,
             active: HashSet::new(),
-            scenes: Vec::new(),
             current: None,
             shelves: HashMap::new(),
             steam: None,
@@ -252,8 +249,12 @@ impl App {
             Event::Status(status) => {
                 self.status = status;
                 self.update_active();
+                self.share_assets();
             }
-            Event::Steam(steam) => self.steam = Some(steam),
+            Event::Steam(steam) => {
+                self.steam = Some(steam);
+                self.share_assets();
+            }
             Event::Scanned(kind, found) => {
                 let names = found.wallpapers.iter().map(|w| w.name.as_str());
                 self.fonts.check(&self.jobs.context, names);
@@ -343,33 +344,26 @@ impl App {
         }
     }
 
+    /// Tells the daemon where the files of Wallpaper Engine are, so that it can draw scenes.
+    /// It is not started for this.
+    fn share_assets(&mut self) {
+        let Some(status) = self.status.as_ref().filter(|status| status.protocol >= 4) else {
+            return;
+        };
+        let Some(assets) = steam_here::assets(&self.settings, || self.steam.clone()) else {
+            return;
+        };
+        if status.config.scene_assets.as_deref().map(Path::new) != Some(&assets) {
+            self.service.send(crate::apply::use_assets(assets));
+        }
+    }
+
     /// Works out which wallpapers are on a screen right now.
     fn update_active(&mut self) {
         let mut active = HashSet::new();
         for scene in self.drawn() {
-            if let Source::Auto { path }
-            | Source::Image { path }
-            | Source::Video { path }
-            | Source::Shader { path } = &scene.source
-            {
-                active.insert(PathBuf::from(path));
-            }
-        }
-        let playlist = self.status.iter().filter_map(|status| status.playlist.as_ref());
-        // Scenes from a playlist are drawn by something else.
-        let scene = playlist.filter_map(|playlist| playlist.current.as_ref()).map(PathBuf::from);
-        active.extend(scene.filter(|path| path.is_dir()));
-        // The daemon only knows about those it draws itself.
-        self.scenes.clear();
-        for (output, saved) in &self.settings.internal.last_wallpaper {
-            if saved["type"] == Kind::Project.name() {
-                active.extend(saved["applyPath"].as_str().map(PathBuf::from));
-                let known = self.status.iter().flat_map(|status| &status.outputs);
-                let drawn = known.filter(|o| o.output.id == *output).any(|o| o.scene.is_some());
-                let name = saved["name"].as_str().unwrap_or_default().to_string();
-                if !drawn && !self.scenes.contains(&name) {
-                    self.scenes.push(name);
-                }
+            if !matches!(scene.source, Source::Color { .. }) {
+                active.insert(PathBuf::from(scene.source.label()));
             }
         }
         self.active = active;
@@ -380,24 +374,13 @@ impl App {
         let folders =
             [&sources.image_folders, &sources.video_folders, &sources.wallpaper_engine_folders];
         let folders = folders.into_iter().flatten();
-        let shown = paths.chain(self.scenes.iter().chain(folders).map(String::as_str));
+        let shown = paths.chain(folders.map(String::as_str));
         self.fonts.check(&self.jobs.context, shown);
     }
 
-    /// What the daemon draws, except for what a scene is about to cover.
     fn drawn(&self) -> impl Iterator<Item = &walltone_protocol::Scene> {
-        let playlist = self.status.iter().filter_map(|status| status.playlist.as_ref());
-        let covering = playlist
-            .filter(|playlist| {
-                playlist.current.as_ref().is_some_and(|path| Path::new(path).is_dir())
-            })
-            .map(|playlist| &playlist.playlist.style.outputs)
-            .next();
-        let is_covered = move |id: &str| {
-            covering.is_some_and(|all| all.is_empty() || all.iter().any(|output| output.id == id))
-        };
         let outputs = self.status.iter().flat_map(|status| &status.outputs);
-        outputs.filter(move |o| !is_covered(&o.output.id)).filter_map(|o| o.scene.as_ref())
+        outputs.filter_map(|output| output.scene.as_ref())
     }
 
     /// Prefers what the daemon shows on the first screen.
@@ -405,11 +388,8 @@ impl App {
         let path = self
             .drawn()
             .find_map(|scene| match &scene.source {
-                Source::Auto { path }
-                | Source::Image { path }
-                | Source::Video { path }
-                | Source::Shader { path } => Some(PathBuf::from(path)),
-                _ => None,
+                Source::Color { .. } => None,
+                source => Some(PathBuf::from(source.label())),
             })
             .or_else(|| self.active.iter().min().cloned())?;
         if let Some(current) = self.current.as_ref().filter(|current| current.path == path) {

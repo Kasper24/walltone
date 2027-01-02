@@ -1,13 +1,13 @@
 //! Finding wallpapers on this computer.
 
 use crate::settings::Sources;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
-use walltone_protocol::{Scaling, Source, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
+use walltone_protocol::{Properties, Scaling, Source, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -150,8 +150,7 @@ impl Wallpaper {
         }
     }
 
-    /// What our own daemon can show for this. Scenes and web pages need
-    /// Wallpaper Engine.
+    /// What the daemon can show for this. That does not include web pages.
     pub fn source(&self) -> Option<Source> {
         let path = |path: &Path| path.to_string_lossy().into_owned();
         match self.kind {
@@ -159,32 +158,41 @@ impl Wallpaper {
             Kind::Video => Some(Source::Video { path: path(&self.path) }),
             Kind::Shader => Some(Source::Shader { path: path(&self.path) }),
             Kind::Project => {
-                let project = self.project.as_ref().filter(|project| project.kind == "video")?;
-                Some(Source::Video { path: path(&inside(&self.path, &project.file)?) })
+                let project = self.project.as_ref()?;
+                match project.kind.as_str() {
+                    "scene" => {
+                        let properties = Properties::new();
+                        Some(Source::Scene { path: path(&self.path), properties })
+                    }
+                    "video" => {
+                        Some(Source::Video { path: path(&inside(&self.path, &project.file)?) })
+                    }
+                    _ => None,
+                }
             }
         }
     }
 
+    /// The same, with what was changed about a scene.
+    pub fn source_with(&self, changes: &Properties) -> Option<Source> {
+        let mut source = self.source();
+        if let Some(Source::Scene { properties, .. }) = &mut source {
+            properties.clone_from(changes);
+        }
+        source
+    }
+
     /// How the Electron app remembers what is on an output.
-    pub fn to_saved(
-        &self,
-        outputs: &[String],
-        scaling: Scaling,
-        extra: Map<String, Value>,
-    ) -> Value {
+    pub fn to_saved(&self, outputs: &[String], scaling: Scaling) -> Value {
         let monitors: Vec<_> =
             outputs.iter().map(|id| json!({ "id": id, "scalingMethod": scaling.name() })).collect();
-        let mut saved = json!({
+        json!({
             "type": self.kind.name(),
             "id": self.id,
             "name": self.name,
             "applyPath": self.path,
             "monitors": monitors,
-        });
-        if let Value::Object(saved) = &mut saved {
-            saved.extend(extra);
-        }
-        saved
+        })
     }
 
     /// What templates can use.
@@ -532,7 +540,10 @@ mod tests {
         assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
         let get = |id: &str| found.wallpapers.iter().find(|w| w.id == id).unwrap();
         assert_eq!(get("1").tags, ["Nature", "Scene", "Everyone"]);
-        assert_eq!(get("1").source(), None);
+        let (path, properties) =
+            (get("1").path.to_str().unwrap().to_string(), [("a".into(), "1".into())].into());
+        let scene = get("1").source_with(&properties);
+        assert_eq!(scene, Some(Source::Scene { path, properties }));
         let clip = root.join("2").join("a.mp4").to_str().unwrap().to_string();
         assert_eq!(get("2").source(), Some(Source::Video { path: clip }));
         assert_eq!(get("4").source(), None);

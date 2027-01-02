@@ -619,3 +619,48 @@ fn varyings_need_no_declaration_in_the_fragment_stage() {
     let vs = vs.replace("v_TexCoord = ", "v_Bounds = a_TexCoord;\n    v_TexCoord = ");
     build(&vs, &frag("", "    color.rg *= v_Bounds;")).unwrap();
 }
+
+/// Whatever a wallpaper contains, it must not bring down the program that shows it.
+#[test]
+fn deep_nesting_is_refused_before_the_stack_runs_out() {
+    let build = |value: &str| {
+        let fs = format!(
+            "varying vec2 v_TexCoord;
+void main() {{
+    float a = 1.0;
+    {value}
+    gl_FragColor = vec4(a);
+}}
+"
+        );
+        let mut files = Memory::default();
+        files.insert("shaders/t.vert", VS);
+        files.insert("shaders/t.frag", fs);
+        let request = PassRequest { shader: "t".into(), combos: PassCombos::default() };
+        Translator::new(&files).load(&request).map(drop)
+    };
+    let check = move || {
+        for (start, middle, end) in [
+            ("a = ", "(", "a;"),
+            ("a = ", "-", "a;"),
+            ("a = ", "a + ", "a;"),
+            ("a = ", "a > 1.0 ? a : ", "a;"),
+            ("", "if (a > 1.0) ", "a = 2.0;"),
+            ("", "if (a > 1.0) a = 2.0; else ", "a = 3.0;"),
+            ("", "{", "a = 2.0;"),
+            ("#if ", "!", "0\n#endif\n"),
+            ("#if ", "(", "0\n#endif\n"),
+        ] {
+            let nested = |times| build(&format!("{start}{}{end}", middle.repeat(times)));
+            assert!(nested(200_000).is_err(), "{middle}");
+            // Just below the limit it may fail, but not crash.
+            for times in [190, 1_900, 2_800, 4_900, 9_900] {
+                let _ = nested(times);
+            }
+        }
+        assert!(build("a = a + a + a * (a - (a + 1.0));").is_ok());
+    };
+    // As much as the renderer has.
+    let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(check);
+    thread.unwrap().join().unwrap();
+}

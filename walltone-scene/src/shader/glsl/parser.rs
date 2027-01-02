@@ -22,7 +22,34 @@ pub struct Parser<'a> {
     unit: Unit,
 }
 
+/// More than any real shader has, and few enough for the stack.
+const MAX_BRACKETS: usize = 200;
+const MAX_STATEMENT: usize = 20_000;
+const MAX_ELSE: usize = 2_000;
+
+/// Refuses code that is nested so deeply that going through it would exhaust the stack.
+fn check_depth(toks: &[Token]) -> PResult<()> {
+    let (mut brackets, mut statement, mut others) = (0usize, 0, 0);
+    for t in toks {
+        statement += 1;
+        match t.kind {
+            TokKind::Punct(P::LParen | P::LBracket) => brackets += 1,
+            TokKind::Punct(P::RParen | P::RBracket) => brackets = brackets.saturating_sub(1),
+            TokKind::Punct(P::LBrace) => (brackets, statement) = (brackets + 1, 0),
+            TokKind::Punct(P::RBrace) => (brackets, statement) = (brackets.saturating_sub(1), 0),
+            TokKind::Punct(P::Semicolon) => statement = 0,
+            TokKind::Ident(name) if name == Kw::Else.id() => others += 1,
+            _ => {}
+        }
+        if brackets > MAX_BRACKETS || statement > MAX_STATEMENT || others > MAX_ELSE {
+            return Err(ParseError { line: t.line, msg: "nested too deeply".into() });
+        }
+    }
+    Ok(())
+}
+
 pub fn parse(toks: &[Token], int: &Interner) -> PResult<Unit> {
+    check_depth(toks)?;
     let mut p = Parser { toks, pos: 0, int, struct_names: HashSet::new(), unit: Unit::default() };
     while p.pos < p.toks.len() {
         if p.eat(P::Semicolon) {

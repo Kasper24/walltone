@@ -1,10 +1,10 @@
 //! Showing wallpapers and writing themes. All of this takes a while, so it is
 //! meant to run on another thread.
 
-use crate::engine;
 use crate::library::{Kind, Wallpaper};
 use crate::options::Changes;
 use crate::settings::{Settings, Template};
+use crate::steam_here::{self, Steam};
 use crate::theme::{template, Theme};
 use crate::thumbnails::hide_window;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use walltone_protocol::{
-    Client, Effect, Output, Preview, Request, Scaling, Scene, Status, Target, Transition,
+    Client, ConfigPatch, Effect, Output, Preview, Request, Scaling, Scene, Source, Status, Target,
+    Transition,
 };
 
 /// How a wallpaper should look. What belongs to the wallpaper itself is
@@ -34,7 +35,6 @@ pub struct Look {
     pub background: String,
     pub mute: bool,
     pub speed: f32,
-    pub engine: engine::Options,
     /// What can only be changed about this one.
     pub own: Changes,
 }
@@ -49,47 +49,32 @@ impl Default for Look {
             background: "#000000".into(),
             mute: false,
             speed: 1.0,
-            engine: engine::Options::default(),
             own: Changes::new(),
         }
     }
 }
 
-/// For playlists, where the daemon does not need us for anything else.
-pub fn show_scene(settings: &Settings, folder: &Path, outputs: &[String]) -> Result<(), String> {
-    let wallpaper = Wallpaper::from_project(folder)?;
-    let look = settings.desktop.looks.get(&wallpaper.key()).cloned().unwrap_or_default();
-    let mut screens = engine::remembered(&settings.internal.last_wallpaper, outputs);
-    screens.extend(on_outputs(&wallpaper, &look, outputs));
-    engine::show(&screens, settings)
+/// What the daemon has to know before it can draw scenes.
+pub fn scene_assets(settings: &Settings) -> Option<Request> {
+    let steam = || Some(Steam::find(&settings.desktop.steam_folder));
+    steam_here::assets(settings, steam).map(use_assets)
 }
 
-/// Only leaves those that belong to other outputs.
-pub fn end_scenes(settings: &Settings, outputs: &[String]) -> Result<(), String> {
-    let screens = engine::remembered(&settings.internal.last_wallpaper, outputs);
-    engine::show(&screens, settings)
+pub fn use_assets(folder: PathBuf) -> Request {
+    let scene_assets = Some(folder.to_string_lossy().into_owned());
+    Request::Configure(ConfigPatch { scene_assets, ..ConfigPatch::default() })
 }
 
-fn on_outputs<'a>(
-    wallpaper: &'a Wallpaper,
-    look: &'a Look,
-    outputs: &'a [String],
-) -> impl Iterator<Item = engine::Screen> + 'a {
-    outputs.iter().map(|output| engine::Screen {
-        output: output.clone(),
-        project: wallpaper.path.clone(),
-        scaling: Some(look.scaling),
-        options: look.engine.clone(),
-        own: look.own.clone(),
-    })
-}
-
-/// How to bring a scene back later.
-pub fn saved_scene(wallpaper: &Wallpaper, look: &Look, outputs: &[String]) -> Value {
-    let mut extra = Map::new();
-    extra.insert("wallpaperEngineOptions".into(), to_json(&look.engine));
-    extra.insert("wallpaperEngineProperties".into(), to_json(&look.own));
-    wallpaper.to_saved(outputs, look.scaling, extra)
+fn to_scene(source: Source, look: &Look, outputs: &[String]) -> Scene {
+    let mut scene = Scene::new(source);
+    scene.outputs = outputs.iter().map(|id| Target { id: id.clone(), scaling: None }).collect();
+    scene.scaling = look.scaling;
+    scene.transition = look.transition.clone();
+    scene.effects = look.effects.clone();
+    scene.background = Some(look.background.clone());
+    scene.mute = Some(look.mute);
+    scene.speed = look.speed;
+    scene
 }
 
 /// Shows a wallpaper. Returns what to remember for each output.
@@ -114,80 +99,45 @@ pub fn show(
     let picture = std::env::temp_dir().join(format!("walltone-preview-{}.png", std::process::id()));
     let copies = &settings.theme_output.wallpaper_copy_destinations;
     let copies: Vec<_> = copies.iter().filter(|path| !path.trim().is_empty()).collect();
-    let last = &settings.internal.last_wallpaper;
-    let mut problems = Vec::new();
-
-    if let Some(source) = wallpaper.source() {
-        let mut scene = Scene::new(source);
-        let target = |id: &String| Target { id: id.clone(), scaling: None };
-        scene.outputs = look.outputs.iter().map(target).collect();
-        scene.scaling = look.scaling;
-        scene.transition = look.transition.clone();
-        scene.effects = look.effects.clone();
-        scene.background = Some(look.background.clone());
-        scene.mute = Some(look.mute);
-        scene.speed = look.speed;
-        client.request(Request::Set(scene)).map_err(sentence)?;
-        // Its windows would cover the new wallpaper, or be covered by it.
-        if engine::is_running() {
-            problems.extend(engine::show(&engine::remembered(last, &outputs), settings).err());
-        }
-    } else {
-        let mut screens = engine::remembered(last, &outputs);
-        screens.extend(on_outputs(wallpaper, look, &outputs));
-        engine::show(&screens, settings)?;
-        // Otherwise it would come back the next time the daemon starts.
-        // It takes a while to load, and until then there should be something to see.
-        let request = Request::Clear { outputs: outputs.clone(), after_ms: 4000 };
-        client.request(request).map_err(sentence)?;
-        if !copies.is_empty() {
-            let mut screen = screens[screens.len() - 1].clone();
-            screen.output.clone_from(&largest.id);
-            let size = (largest.pixel_width, largest.pixel_height);
-            let web = wallpaper.project.as_ref().is_some_and(|project| project.kind == "web");
-            if let Err(error) = engine::picture(&screen, size, web, settings, &picture) {
-                // What there is may be blank.
-                let _ = fs::remove_file(&picture);
-                problems.push(match still(&wallpaper.preview, &picture) {
-                    Ok(()) => format!("{error} Its small preview was saved instead."),
-                    Err(_) => error,
-                });
-            }
+    let source = wallpaper.source_with(&look.own).ok_or_else(|| cannot_show(wallpaper))?;
+    if matches!(source, Source::Scene { .. }) {
+        if let Some(request) = scene_assets(settings) {
+            client.request(request).map_err(sentence)?;
         }
     }
+    let scene = to_scene(source.clone(), look, &look.outputs);
+    client.request(Request::Set(scene)).map_err(sentence)?;
 
+    let mut problems = Vec::new();
     if !copies.is_empty() {
-        let drawn = wallpaper.source().map_or(Ok(()), |source| {
-            // An image is worth keeping whole. The rest has no size of its own.
-            let image = wallpaper.kind == Kind::Image;
-            let own = if image { image_size(&wallpaper.path) } else { None };
-            let (width, height) = own.unwrap_or((largest.pixel_width, largest.pixel_height));
-            let request = Request::Preview(Preview {
-                source,
-                scaling: look.scaling,
-                effects: look.effects.clone(),
-                background: Some(look.background.clone()),
-                width,
-                height,
-                path: picture.to_string_lossy().into_owned(),
-            });
-            client.request(request).map(drop).map_err(sentence)
+        // An image is worth keeping whole. The rest has no size of its own.
+        let image = wallpaper.kind == Kind::Image;
+        let own = if image { image_size(&wallpaper.path) } else { None };
+        let (width, height) = own.unwrap_or((largest.pixel_width, largest.pixel_height));
+        let request = Request::Preview(Preview {
+            source,
+            scaling: look.scaling,
+            effects: look.effects.clone(),
+            background: Some(look.background.clone()),
+            width,
+            height,
+            path: picture.to_string_lossy().into_owned(),
         });
-        // What went wrong with a picture of a scene has been said already.
-        if drawn.is_err() || picture.exists() {
-            problems.extend(drawn.and_then(|()| copy(wallpaper, &picture, &copies)).err());
-        }
+        let drawn = client.request(request).map(drop).map_err(sentence);
+        problems.extend(drawn.and_then(|()| copy(wallpaper, &picture, &copies)).err());
         let _ = fs::remove_file(&picture);
     }
-    let saved = match wallpaper.source() {
-        Some(_) => wallpaper.to_saved(&outputs, look.scaling, Map::new()),
-        None => saved_scene(wallpaper, look, &outputs),
-    };
+    let saved = wallpaper.to_saved(&outputs, look.scaling);
     Ok((outputs.into_iter().map(|output| (output, saved.clone())).collect(), problems))
 }
 
-fn to_json(value: &impl serde::Serialize) -> Value {
-    serde_json::to_value(value).unwrap_or_default()
+/// Why the daemon has nothing for it.
+pub fn cannot_show(wallpaper: &Wallpaper) -> String {
+    match wallpaper.project.as_ref().map(|project| project.kind.as_str()) {
+        Some("web") => "Walltone cannot show web pages as wallpapers yet.".into(),
+        Some("application") => "This wallpaper is a program, which Walltone does not run.".into(),
+        _ => "Walltone cannot show this wallpaper.".into(),
+    }
 }
 
 pub fn sentence(error: impl std::fmt::Display) -> String {
@@ -239,13 +189,6 @@ fn image_size(path: &Path) -> Option<(u32, u32)> {
         (width, height) = (scale(width), scale(height));
     }
     Some((width, height))
-}
-
-/// Saves an image, or the start of an animation, as a PNG.
-fn still(from: &Path, to: &Path) -> Result<(), String> {
-    let reader = image::ImageReader::open(from).and_then(image::ImageReader::with_guessed_format);
-    let picture = reader.map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())?;
-    picture.save(to).map_err(|e| e.to_string())
 }
 
 fn with_folder(path: &Path, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
@@ -350,19 +293,35 @@ fn run_hook(hook: &str) -> Result<(), String> {
 
 /// Brings back the last wallpaper, for when the user logs in.
 pub fn restore(settings: &Settings) -> Result<(), String> {
-    // The daemon remembers its own wallpapers and needs no help with those.
+    // The daemon remembers what it has shown, and brings it back by itself. Only scenes that
+    // were set up before it could draw them are news to it.
     let mut client = Client::connect_or_start().map_err(sentence)?;
     let status: Status = client.query(Request::Status).map_err(sentence)?;
-    let current = status.playlist.and_then(|playlist| playlist.current);
-    if current.is_some_and(|path| Path::new(&path).is_dir()) {
-        // Scenes from a playlist bring back those on other outputs as well.
+    if status.playlist.is_some() {
         return Ok(());
     }
-    let screens = engine::remembered(&settings.internal.last_wallpaper, &[]);
-    if screens.is_empty() || engine::is_running() {
-        return Ok(());
+    let mut assets = scene_assets(settings);
+    for output in status.outputs.iter().filter(|output| output.scene.is_none()) {
+        let id = &output.output.id;
+        let Some(scene) = saved_scene(settings, id) else { continue };
+        if let Some(request) = assets.take() {
+            client.request(request).map_err(sentence)?;
+        }
+        client.request(Request::Set(scene)).map_err(sentence)?;
     }
-    engine::show(&screens, settings)
+    Ok(())
+}
+
+/// The scene that was on an output the last time.
+fn saved_scene(settings: &Settings, output: &str) -> Option<Scene> {
+    let saved = settings.internal.last_wallpaper.get(output)?;
+    if saved["type"] != Kind::Project.name() {
+        return None;
+    }
+    let wallpaper = Wallpaper::from_project(Path::new(saved["applyPath"].as_str()?)).ok()?;
+    let look = settings.desktop.looks.get(&wallpaper.key()).cloned().unwrap_or_default();
+    let source = wallpaper.source_with(&look.own)?;
+    matches!(source, Source::Scene { .. }).then(|| to_scene(source, &look, &[output.into()]))
 }
 
 #[cfg(test)]
@@ -426,12 +385,7 @@ mod tests {
                 .unwrap();
             assert_eq!(image_size(&file), Some(size));
         }
-        let animation = root.join("preview.jpg");
-        image::RgbaImage::new(8, 4).save_with_format(&animation, image::ImageFormat::Gif).unwrap();
-        still(&animation, &root.join("still.png")).unwrap();
-        assert_eq!(image::image_dimensions(root.join("still.png")).unwrap(), (8, 4));
         assert_eq!(image_size(&root.join("nothing")), None);
-        assert!(still(&root.join("nothing"), &root.join("still.png")).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 

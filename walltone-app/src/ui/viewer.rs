@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use walltone_protocol::{
-    Client, Effect, Preview, Request, Scaling, Source, Transition, TransitionKind,
+    Client, Effect, Preview, Properties, Request, Scaling, Source, Transition, TransitionKind,
 };
 
 /// Nobody has to see more than this in a window.
@@ -106,6 +106,8 @@ struct Exact {
     scaling: Scaling,
     effects: Vec<Effect>,
     background: String,
+    /// What was changed about a scene.
+    own: Properties,
     size: (u32, u32),
 }
 
@@ -451,19 +453,20 @@ impl App {
         let key = selection.origin().key();
         let look = &self.look;
         let source = match selection {
-            Selection::Local(wallpaper) => wallpaper.source(),
+            Selection::Local(wallpaper) => wallpaper.source_with(&look.own),
             Selection::Online(item) => (item.kind == api::Kind::Image)
                 .then(|| Source::Image { path: item.download.clone() }),
         };
         // Only the daemon can do that. It is not started for this, because
         // that would also bring back what it was showing the last time.
         let is_plain = look.scaling == Scaling::Fill && look.effects.is_empty();
-        let is_shader = matches!(source, Some(Source::Shader { .. }));
-        let exact = source.is_some() && self.status.is_some() && (!is_plain || is_shader);
+        let is_drawn = matches!(source, Some(Source::Shader { .. } | Source::Scene { .. }));
+        let exact = source.is_some() && self.status.is_some() && (!is_plain || is_drawn);
         let exact = exact.then(|| Exact {
             scaling: look.scaling,
             effects: look.effects.clone(),
             background: look.background.clone(),
+            own: look.own.clone(),
             size,
         });
         Ask { key, exact }
@@ -737,14 +740,11 @@ impl App {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
         ui.set_clip_rect(panel.intersect(ui.clip_rect()));
 
-        let is_scene = is_scene(selection);
         let mut tabs = vec![(Tab::Colors, "", "Colors"), (Tab::Screen, "", "Screen")];
         if matches!(selection, Selection::Online(item) if item.facts.is_some()) {
             tabs.insert(0, (Tab::About, "", "About"));
         }
-        if !is_scene {
-            tabs.extend([(Tab::Motion, "", "Motion"), (Tab::Effects, "", "Effects")]);
-        }
+        tabs.extend([(Tab::Motion, "", "Motion"), (Tab::Effects, "", "Effects")]);
         if self.has_options(self.viewer.tab == Tab::Options) {
             tabs.push((Tab::Options, "", "Options"));
         }
@@ -845,6 +845,11 @@ impl App {
             None => (icons::WALLPAPER, "Set wallpaper"),
         };
         let width = Some(ui.available_width());
+        if is_web(selection) {
+            let text = "Web pages cannot be shown yet";
+            style::primary_button_sized(ui, false, icons::GLOBE, text, width);
+            return;
+        }
         if style::primary_button_sized(ui, !self.showing, icon, text, width).clicked() {
             self.show_wallpaper(selection);
         }
@@ -963,13 +968,6 @@ impl App {
         }
         let look = &mut self.look;
         let is_shader = matches!(selection, Selection::Local(w) if w.kind == Kind::Shader);
-        if is_scene(selection) {
-            let options = [Scaling::Fill, Scaling::Fit, Scaling::Stretch];
-            row(ui, "Scaling", |ui| {
-                style::choice(ui, "scaling", &mut look.scaling, &options, scaling_name);
-            });
-            return details::engine_controls(ui, &mut look.engine);
-        }
         if !is_shader {
             row(ui, "Scaling", |ui| {
                 style::choice(ui, "scaling", &mut look.scaling, &Scaling::ALL, scaling_name);
@@ -981,7 +979,7 @@ impl App {
             }
         }
         let is_video = is_video(selection);
-        if is_video || is_shader {
+        if is_video || is_shader || is_scene(selection) {
             row(ui, "Speed", |ui| {
                 ui.add(Slider::new(&mut look.speed, 0.25..=2.0).step_by(0.05).suffix("×"));
             });
@@ -1003,8 +1001,19 @@ fn scaling_name(scaling: Scaling) -> String {
 
 fn is_scene(selection: &Selection) -> bool {
     match selection {
-        Selection::Local(w) => w.kind == Kind::Project && w.source().is_none(),
-        Selection::Online(item) => item.kind == api::Kind::Workshop && !is_video(selection),
+        Selection::Local(wallpaper) => wallpaper.is_scene(),
+        Selection::Online(item) => {
+            item.kind == api::Kind::Workshop && !is_video(selection) && !is_web(selection)
+        }
+    }
+}
+
+fn is_web(selection: &Selection) -> bool {
+    match selection {
+        Selection::Local(w) => w.project.as_ref().is_some_and(|project| project.kind == "web"),
+        Selection::Online(item) => {
+            item.kind == api::Kind::Workshop && item.tags.iter().any(|tag| tag == "Web")
+        }
     }
 }
 
@@ -1078,6 +1087,8 @@ fn render(ask: &Ask, selection: &Selection, http: &Http) -> Result<image::RgbaIm
         Selection::Local(wallpaper) if wallpaper.kind == Kind::Project => {
             match wallpaper.source() {
                 Some(Source::Video { path }) => path.into(),
+                // Only as it is drawn.
+                Some(Source::Scene { .. }) if ask.exact.is_some() => wallpaper.preview.clone(),
                 _ => return Err("There is no larger version.".into()),
             }
         }
@@ -1100,7 +1111,7 @@ fn render(ask: &Ask, selection: &Selection, http: &Http) -> Result<image::RgbaIm
 /// Has the daemon draw it, which is the only one that knows all the effects.
 fn exactly(exact: &Exact, selection: &Selection, file: PathBuf, to: &Path) -> Result<(), String> {
     let source = match selection {
-        Selection::Local(wallpaper) => wallpaper.source(),
+        Selection::Local(wallpaper) => wallpaper.source_with(&exact.own),
         Selection::Online(_) => Some(Source::Image { path: file.to_string_lossy().into() }),
     };
     // As large as the screen, because blurs and centred pictures depend on it.

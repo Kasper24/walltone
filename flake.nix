@@ -41,8 +41,6 @@
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
               alsa-lib
-              # Shows the scenes and web pages.
-              linux-wallpaperengine
             ];
 
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";

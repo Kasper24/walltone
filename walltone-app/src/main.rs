@@ -7,7 +7,6 @@ mod api;
 mod apply;
 mod autostart;
 mod drops;
-mod engine;
 mod events;
 mod keys;
 mod library;
@@ -15,8 +14,6 @@ mod options;
 mod paths;
 mod service;
 mod settings;
-#[cfg(target_os = "linux")]
-mod stage;
 mod steam;
 mod steam_here;
 mod theme;
@@ -54,13 +51,6 @@ fn main() -> ExitCode {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => {}
         ["restore"] => return finish(apply::restore(&settings)),
-        // The daemon asks for these two while a playlist is running.
-        ["show-scene", folder, outputs @ ..] => {
-            return finish(apply::show_scene(&settings, folder.as_ref(), &owned(outputs)));
-        }
-        ["end-scenes", outputs @ ..] => {
-            return finish(apply::end_scenes(&settings, &owned(outputs)));
-        }
         ["-h" | "--help"] => {
             println!("{HELP}");
             return ExitCode::SUCCESS;
@@ -112,10 +102,6 @@ fn main() -> ExitCode {
             fail(&error)
         }
     }
-}
-
-fn owned(texts: &[&str]) -> Vec<String> {
-    texts.iter().map(ToString::to_string).collect()
 }
 
 fn finish(result: Result<(), String>) -> ExitCode {

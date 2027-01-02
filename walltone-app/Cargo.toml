@@ -42,13 +42,11 @@ winresource = { version = "0.1", default-features = false }
 egui_kittest = "0.33.3"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-rustix = { version = "1.1.7", features = ["event", "pipe", "process"] }
+rustix = { version = "1.1.7", features = ["event", "pipe"] }
 secret-service = { version = "6", features = ["crypto-rust"] }
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
-wayland-protocols = { version = "0.32", features = ["client", "server"] }
-wayland-protocols-wlr = { version = "0.3", features = ["server"] }
-wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
 # Where Steam is.

@@ -6,7 +6,9 @@ use glam::{Mat3, Mat4, Vec2, Vec4};
 use wgpu::{ShaderStages, TextureFormat};
 
 use super::plan::Blend;
-use crate::shader::{ConstantValue, PassShader, ScalarKind, UniformMember, UniformType};
+use crate::shader::{
+    ConstantValue, FRAME_BLOCK_BINDING, PassShader, ScalarKind, UniformMember, UniformType,
+};
 
 /// Corners of a rectangle: position, place in the picture, colour, and zeros for everything else
 /// a shader may ask for.
@@ -122,6 +124,7 @@ pub struct Setup {
     layout: wgpu::BindGroupLayout,
     textures: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    moves: bool,
 }
 
 /// Shaders that were already prepared for one way of drawing.
@@ -274,8 +277,30 @@ impl Setup {
             multiview_mask: None,
             cache: None,
         });
-        Setup { layout, textures, pipeline }
+        Setup { layout, textures, pipeline, moves: reads_time(shader) }
     }
+}
+
+/// Whether a shader makes something of the time that passes.
+fn reads_time(shader: &PassShader) -> bool {
+    use naga::Expression::{AccessIndex, GlobalVariable};
+    let module = &shader.program.module;
+    let is_frame = |handle: naga::Handle<naga::GlobalVariable>| {
+        let binding = module.global_variables[handle].binding.as_ref();
+        binding.is_some_and(|b| (b.group, b.binding) == (0, FRAME_BLOCK_BINDING))
+    };
+    let parts = module.entry_points.iter().map(|entry| &entry.function);
+    let mut parts = parts.chain(module.functions.iter().map(|(_, function)| function));
+    // The first two values are the seconds and the time of the day.
+    let in_frame = parts.any(|function| {
+        function.expressions.iter().any(|(_, expression)| match expression {
+            AccessIndex { base, index: 0 | 1 } => {
+                matches!(function.expressions[*base], GlobalVariable(handle) if is_frame(handle))
+            }
+            _ => false,
+        })
+    });
+    in_frame || shader.reflection().uniform("g_Frametime").is_some()
 }
 
 pub fn is_volume(shader: &PassShader, binding: u32) -> bool {
@@ -290,6 +315,7 @@ pub fn is_volume(shader: &PassShader, binding: u32) -> bool {
 /// A shader with its values, ready to draw.
 pub struct Round {
     pipeline: wgpu::RenderPipeline,
+    moves: bool,
     values: Vec<u8>,
     sent: Vec<u8>,
     buffer: Option<wgpu::Buffer>,
@@ -376,6 +402,7 @@ impl Round {
         let own = members.filter(|m| !theirs.contains(&&m.name) && m.array_len == 0).cloned();
         Round {
             pipeline: setup.pipeline.clone(),
+            moves: setup.moves,
             sent: Vec::new(),
             buffer,
             group,
@@ -383,6 +410,10 @@ impl Round {
             own: own.collect(),
             values,
         }
+    }
+
+    pub fn moves(&self) -> bool {
+        self.moves
     }
 
     /// Brings the values up to date.

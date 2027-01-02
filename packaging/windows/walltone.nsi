@@ -49,6 +49,7 @@ ManifestDPIAware true
   Delete "$INSTDIR\swresample-*.dll"
   Delete "$INSTDIR\swscale-*.dll"
   Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\LICENSE.Lumenwall.txt"
   Delete "$INSTDIR\LICENSE.FFmpeg.txt"
 !macroend
 

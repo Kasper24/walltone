@@ -16,6 +16,8 @@ pub mod tex;
 
 use std::fmt;
 
+pub use glam::Vec2;
+
 /// What went wrong, in words.
 #[derive(Clone, Debug)]
 pub struct Error(String);

@@ -492,6 +492,10 @@ impl<'i> Preprocessor<'i> {
             i += 1;
         }
         let expanded = self.expand(pre)?;
+        // It would exhaust the stack.
+        if expanded.len() > 5000 {
+            return err(lno, "condition is too long");
+        }
         let mut ev = IfEval { toks: &expanded, pos: 0, int: self.int, line: lno };
         let v = ev.ternary()?;
         if ev.pos != expanded.len() {

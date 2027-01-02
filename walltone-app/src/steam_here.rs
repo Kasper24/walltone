@@ -1,6 +1,7 @@
 //! Steam on this computer, and what it has of Wallpaper Engine.
 
 use crate::api::APP_ID;
+use crate::settings::Settings;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,16 @@ impl Steam {
     pub fn assets(&self) -> Option<PathBuf> {
         self.engine.as_ref().map(|engine| engine.join("assets"))
     }
+}
+
+/// The files that all scenes share: those picked in the settings, or else what Steam has.
+pub fn assets(settings: &Settings, steam: impl FnOnce() -> Option<Steam>) -> Option<PathBuf> {
+    let picked = settings.wallpaper_sources.wallpaper_engine_assets_folder.trim();
+    let picked = crate::library::expand_home(picked);
+    if picked.is_dir() {
+        return Some(picked);
+    }
+    steam()?.assets()
 }
 
 /// The folder of Steam that somebody meant when they picked something in it.

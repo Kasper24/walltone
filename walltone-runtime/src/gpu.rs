@@ -217,10 +217,11 @@ impl Gpu {
     }
 
     fn with_adapter(instance: wgpu::Instance, adapter: wgpu::Adapter) -> Result<Self, String> {
-        let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("walltone"),
-            required_limits: limits,
+            // Scenes need more than is certain to be there.
+            required_features: walltone_scene::render::features(&adapter),
+            required_limits: adapter.limits(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
@@ -435,7 +436,13 @@ impl Gpu {
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC,
         );
+        self.canvas_of(texture)
+    }
+
+    /// For a texture that something else draws to.
+    pub fn canvas_of(&self, texture: wgpu::Texture) -> Canvas {
         let view = texture.create_view(&Default::default());
+        let (width, height) = (texture.width(), texture.height());
         Canvas { width, height, bind_group: self.bind(&[&view]), texture, view }
     }
 

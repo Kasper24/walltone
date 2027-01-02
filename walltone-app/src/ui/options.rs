@@ -111,7 +111,6 @@ impl App {
             Selection::Local(wallpaper) => Some(wallpaper),
             Selection::Online(item) => self.owned(item),
         };
-        // The engine has no way to tell web pages about them.
         let wallpaper = wallpaper.filter(|wallpaper| wallpaper.is_scene());
         let folder = wallpaper.map(|wallpaper| wallpaper.path.clone());
         if folder == self.options.folder {
@@ -221,18 +220,16 @@ fn line(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui) -> bool) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use walltone_protocol::Scaling;
 
     #[test]
     fn only_what_was_changed_becomes_usual() {
-        let mut usual = Look { speed: 2.0, ..Look::default() };
-        usual.engine.volume = 80;
-        let mut before = Look::default();
-        before.engine.volume = 10;
-        let mut now = before.clone();
-        now.engine.fps = 60;
+        let usual = Look { speed: 2.0, mute: true, ..Look::default() };
+        let before = Look { speed: 0.5, ..Look::default() };
+        let mut now = Look { scaling: Scaling::Fit, ..before.clone() };
         now.own.insert("rain".into(), "false".into());
         let usual = follow(&usual, &before, &now).unwrap();
-        assert_eq!((usual.engine.volume, usual.engine.fps, usual.speed), (80, 60, 2.0));
+        assert_eq!((usual.mute, usual.scaling, usual.speed), (true, Scaling::Fit, 2.0));
         assert!(usual.own.is_empty());
     }
 }

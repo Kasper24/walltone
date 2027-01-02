@@ -2,10 +2,11 @@
 
 use crate::gpu::{Canvas, Gpu, Image, Picture, Placement, Target};
 use crate::layout::{self, Rect};
-use crate::media::{self, Loaded, SizeLimit};
+use crate::media::{self, Loaded, Needs, SizeLimit};
 use crate::platform::{Event, Platform, Waker};
 use crate::playlist::{Random, Rotation};
 use crate::power;
+use crate::scene;
 use crate::state::Saved;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -38,10 +39,6 @@ pub struct Engine {
     saved: Saved,
     state_file: PathBuf,
     rotation: Option<Rotation>,
-    /// Outputs where the playlist has another program show something.
-    elsewhere: Vec<String>,
-    /// Screens that are drawn until something else covers them.
-    behind: Vec<Behind>,
     random: Random,
     paused: bool,
     on_battery: bool,
@@ -52,16 +49,6 @@ pub struct Engine {
 }
 
 /// One connected output.
-/// How long another program may need until it shows something.
-const LOADING_ELSEWHERE: Duration = Duration::from_secs(4);
-
-struct Behind {
-    output: String,
-    /// Nothing happens if it shows something newer by then.
-    ticket: u64,
-    until: Instant,
-}
-
 struct Screen {
     info: Output,
     surface: Option<Surface>,
@@ -127,6 +114,7 @@ enum MediaKind {
         speed: f32,
         last: Option<Instant>,
     },
+    Scene(Box<scene::Player>),
 }
 
 struct Loading {
@@ -169,8 +157,6 @@ impl Engine {
             saved: Saved::load(&state_file),
             state_file,
             rotation: None,
-            elsewhere: Vec::new(),
-            behind: Vec::new(),
             random: Random::new(),
             paused: false,
             on_battery: power::on_battery(),
@@ -225,9 +211,7 @@ impl Engine {
             }
             Request::Status => Ok(json!(self.status())),
             Request::Set(scene) => return self.set(scene, reply),
-            Request::Clear { outputs, after_ms } => {
-                self.clear(&outputs, now + Duration::from_millis(after_ms))
-            }
+            Request::Clear { outputs } => self.clear(&outputs),
             Request::Pause { paused } => {
                 self.paused = paused.unwrap_or(!self.paused);
                 Ok(json!({ "paused": self.paused }))
@@ -240,6 +224,9 @@ impl Engine {
                 config.mute = patch.mute.unwrap_or(config.mute);
                 config.pause_on_battery = patch.pause_on_battery.unwrap_or(config.pause_on_battery);
                 config.shader_fps = patch.shader_fps.unwrap_or(config.shader_fps).clamp(1, 240);
+                if let Some(assets) = patch.scene_assets {
+                    config.scene_assets = Some(assets).filter(|path| !path.is_empty());
+                }
                 self.save();
                 self.apply_volume(now);
                 Ok(json!(self.saved.config))
@@ -274,11 +261,7 @@ impl Engine {
                 .iter()
                 .map(|screen| OutputStatus {
                     output: screen.info.clone(),
-                    scene: screen
-                        .current
-                        .as_ref()
-                        .filter(|_| !self.is_covered(screen))
-                        .map(|shown| (*shown.scene).clone()),
+                    scene: screen.current.as_ref().map(|shown| (*shown.scene).clone()),
                     transitioning: screen.change.is_some(),
                     frames: screen.frames,
                     decoder: screen
@@ -362,11 +345,12 @@ impl Engine {
             layout::largest_use(size, uses.iter().cloned())
                 // Even at its original size, it has to fit into a texture.
                 .or_else(|| (size.0.max(size.1) > max).then_some(size))
-                .map(|(w, h)| fit_texture((w, h), max))
+                .map(|(w, h)| layout::fit_texture((w, h), max))
         });
         let source = scene.source.clone();
+        let needs = Needs { limit, assets: self.scene_assets() };
         let purpose = Purpose::Show { scene, targets, origin };
-        self.spawn_load(purpose, reply, move || media::load(&source, &limit));
+        self.spawn_load(purpose, reply, move || media::load(&source, &needs));
     }
 
     fn spawn_load(
@@ -378,6 +362,11 @@ impl Engine {
         let ticket = self.next_ticket;
         self.next_ticket += 1;
         self.loading.push(Loading { ticket, purpose, result: None, reply });
+        self.work(ticket, load);
+    }
+
+    /// Does something slow for a wallpaper on another thread.
+    fn work(&self, ticket: u64, load: impl FnOnce() -> Result<Loaded, String> + Send + 'static) {
         let (tx, waker) = (self.loaded_tx.clone(), self.waker.clone());
         std::thread::spawn(move || {
             // A decoder that panics on a malformed file must not leave the
@@ -389,24 +378,64 @@ impl Engine {
         });
     }
 
-    fn clear(&mut self, ids: &[String], until: Instant) -> Result<Value, String> {
+    fn scene_assets(&self) -> Option<PathBuf> {
+        self.saved.config.scene_assets.as_ref().map(PathBuf::from)
+    }
+
+    /// The second half of loading a scene, which needs the GPU.
+    fn prepare(&mut self, loading: Loading, project: scene::Project) {
+        let Some(gpu) = &self.gpu else { return };
+        let (uses, for_preview) = match &loading.purpose {
+            Purpose::Preview(preview) => {
+                (vec![(preview.scaling, preview_output(preview), None)], true)
+            }
+            Purpose::Show { scene, targets, .. } => {
+                let group = self.group(scene);
+                let uses = targets.iter().filter_map(|(id, scaling)| {
+                    Some((*scaling, self.screen(id)?.info.clone(), group))
+                });
+                (uses.collect(), false)
+            }
+        };
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        self.work(loading.ticket, move || {
+            project.prepare(&device, &queue, &uses, for_preview).map(Loaded::Prepared)
+        });
+        self.loading.push(loading);
+    }
+
+    /// Loads it once more, after the GPU was lost in the meantime.
+    fn restart(&mut self, loading: Loading) {
+        match loading.purpose {
+            Purpose::Preview(preview) => {
+                if let Some(reply) = loading.reply {
+                    self.preview(preview, reply);
+                }
+            }
+            Purpose::Show { scene, targets, origin } => {
+                let ids: Vec<_> = targets.into_iter().map(|(id, _)| id).collect();
+                self.start_loading(scene, &ids, origin, loading.reply);
+            }
+        }
+    }
+
+    fn clear(&mut self, ids: &[String]) -> Result<Value, String> {
         if let Some(unknown) = ids.iter().find(|id| self.screen(id).is_none()) {
             return Err(format!("There is no output {unknown}."));
         }
         self.stop_playlist();
-        self.elsewhere.retain(|id| !ids.is_empty() && !ids.contains(id));
         for screen in &mut self.screens {
             if ids.is_empty() || ids.contains(&screen.info.id) {
                 // Also outranks anything still loading.
                 screen.ticket = self.next_ticket;
-                let output = screen.info.id.clone();
-                self.behind.push(Behind { output, ticket: screen.ticket, until });
+                screen.current = None;
+                screen.change = None;
             }
         }
         self.next_ticket += 1;
         self.saved.forget(ids);
         self.save();
-        self.empty_covered(Instant::now());
+        self.close_unused();
         Ok(Value::Null)
     }
 
@@ -419,10 +448,11 @@ impl Engine {
         let scaling = preview.scaling;
         let limit: SizeLimit = Box::new(move |size| {
             layout::largest_use(size, [(scaling, output.clone(), None)])
-                .map(|size| fit_texture(size, 8192))
+                .map(|size| layout::fit_texture(size, 8192))
         });
         let source = preview.source.clone();
-        let load = move || media::load_still(&source, &limit);
+        let needs = Needs { limit, assets: self.scene_assets() };
+        let load = move || media::load_still(&source, &needs);
         self.spawn_load(Purpose::Preview(preview), Some(reply), load);
     }
 
@@ -477,84 +507,13 @@ impl Engine {
         if ids.is_empty() {
             return;
         }
-        let project = self.saved.playlist_current.clone().filter(|path| media::is_project(path));
-        let Some(project) = project else {
-            return self.start_loading(scene, &ids, Origin::Playlist, None);
-        };
-        let targets = ids.iter().map(|id| (id.clone(), scene.scaling)).collect();
-        let purpose = Purpose::Show { scene, targets, origin: Origin::Playlist };
-        self.spawn_load(purpose, None, move || media::show_project(Some(&project), &ids));
-    }
-
-    /// Whether a screen only still draws because nothing else does yet.
-    fn is_covered(&self, screen: &Screen) -> bool {
-        self.behind.iter().any(|b| b.output == screen.info.id && b.ticket == screen.ticket)
-    }
-
-    fn empty_covered(&mut self, now: Instant) {
-        let (done, left) =
-            std::mem::take(&mut self.behind).into_iter().partition(|behind| now >= behind.until);
-        self.behind = left;
-        let done: Vec<Behind> = done;
-        if done.is_empty() {
-            return;
-        }
-        for behind in done {
-            let screen = self.screen_mut(&behind.output);
-            if let Some(screen) = screen.filter(|screen| screen.ticket == behind.ticket) {
-                screen.current = None;
-                screen.change = None;
-            }
-        }
-        self.close_unused();
-    }
-
-    /// The other program is drawing now, so there is nothing to do here.
-    fn shown_elsewhere(&mut self, ticket: u64, targets: Vec<(String, Scaling)>) {
-        if let Some(rotation) = &mut self.rotation {
-            rotation.succeeded();
-        }
-        for (id, _) in targets {
-            let Some(screen) = self.screen_mut(&id).filter(|s| s.ticket <= ticket) else {
-                continue;
-            };
-            screen.ticket = ticket;
-            let until = Instant::now() + LOADING_ELSEWHERE;
-            self.behind.push(Behind { output: id.clone(), ticket, until });
-            if !self.elsewhere.contains(&id) {
-                self.elsewhere.push(id);
-            }
-        }
-    }
-
-    /// Ends what was in front of the pictures that are drawn here now.
-    fn end_elsewhere(&mut self, targets: &[(String, Scaling)]) {
-        let is_target = |id: &String| targets.iter().any(|(target, _)| target == id);
-        let ended: Vec<_> = self.elsewhere.iter().filter(|id| is_target(id)).cloned().collect();
-        if ended.is_empty() {
-            return;
-        }
-        self.elsewhere.retain(|id| !is_target(id));
-        std::thread::spawn(move || {
-            // Until there is something behind it.
-            std::thread::sleep(Duration::from_millis(300));
-            if let Err(error) = media::show_project(None, &ended) {
-                crate::log!("{error}");
-            }
-        });
+        self.start_loading(scene, &ids, Origin::Playlist, None);
     }
 
     /// Stops rotating, and keeps what is on screen.
     fn stop_playlist(&mut self) {
         if let Some(rotation) = self.rotation.take() {
-            if media::is_project(rotation.current()) {
-                // Whoever has it stopped knows how to bring it back.
-                let ids: Vec<_> =
-                    rotation.playlist.style.outputs.iter().map(|t| t.id.clone()).collect();
-                self.saved.forget(&ids);
-            } else {
-                self.saved.remember(&rotation.scene());
-            }
+            self.saved.remember(&rotation.scene());
             self.saved.playlist = None;
             self.saved.playlist_current = None;
             self.save();
@@ -609,14 +568,15 @@ impl Engine {
         self.screens.retain(|s| outputs.iter().any(|o| o.id == s.info.id));
 
         let mut added = Vec::new();
-        let mut grown = Vec::new();
+        let mut resized = Vec::new();
         for output in outputs {
             match self.screens.iter_mut().find(|s| s.info.id == output.id) {
                 Some(screen) if screen.info != output => {
-                    if output.pixel_width > screen.info.pixel_width
-                        || output.pixel_height > screen.info.pixel_height
-                    {
-                        grown.push(output.id.clone());
+                    let size = |o: &Output| (o.pixel_width, o.pixel_height);
+                    let (before, after) = (size(&screen.info), size(&output));
+                    if before != after {
+                        let grown = after.0 > before.0 || after.1 > before.1;
+                        resized.push((output.id.clone(), grown));
                     }
                     screen.info = output;
                     screen.dirty = true;
@@ -638,11 +598,16 @@ impl Engine {
                 self.show_remembered(&added);
             }
         }
-        // Images are only kept as large as they were needed until now.
-        for id in grown {
+        for (id, grown) in resized {
             let shown = self.screen(&id).and_then(|s| s.current.as_ref());
-            let still = shown.filter(|s| matches!(s.media.borrow().kind, MediaKind::Still(_)));
-            if let Some(scene) = still.map(|s| (*s.scene).clone()) {
+            let outdated = shown.filter(|s| match s.media.borrow().kind {
+                // Images are only kept as large as they were needed until now.
+                MediaKind::Still(_) => grown,
+                // Scenes are drawn for one size.
+                MediaKind::Scene(_) => true,
+                _ => false,
+            });
+            if let Some(scene) = outdated.map(|s| (*s.scene).clone()) {
                 self.start_loading(scene, &[id], Origin::Reloaded, None);
             }
         }
@@ -697,13 +662,11 @@ impl Engine {
         }
         let now = Instant::now();
         self.collect_loaded(now);
-        self.empty_covered(now);
 
         if self.rotation.as_ref().is_some_and(|r| now >= r.next) {
             let _ = self.step_playlist(true, now);
         }
         let mut deadlines: Vec<Instant> = self.rotation.iter().map(|r| r.next).collect();
-        deadlines.extend(self.behind.iter().map(|behind| behind.until));
 
         let media = self.media_in_use();
         let animated = media.iter().any(|(m, _)| m.borrow().is_animated());
@@ -800,12 +763,6 @@ impl Engine {
                 continue;
             };
             match result {
-                Ok(Loaded::Elsewhere) => {
-                    let loading = self.loading.remove(index);
-                    if let Purpose::Show { targets, .. } = loading.purpose {
-                        self.shown_elsewhere(ticket, targets);
-                    }
-                }
                 Ok(loaded) => self.loading[index].result = Some(loaded),
                 Err(error) => {
                     let loading = self.loading.remove(index);
@@ -831,7 +788,19 @@ impl Engine {
         }
         while let Some(index) = self.loading.iter().position(|l| l.result.is_some()) {
             let mut loading = self.loading.remove(index);
-            let loaded = loading.result.take().expect("just checked");
+            let loaded = match loading.result.take().expect("just checked") {
+                Loaded::Scene(project) => {
+                    self.prepare(loading, project);
+                    continue;
+                }
+                Loaded::Prepared(scene)
+                    if self.gpu.as_ref().is_some_and(|gpu| gpu.device != scene.device) =>
+                {
+                    self.restart(loading);
+                    continue;
+                }
+                loaded => loaded,
+            };
             let result = match &loading.purpose {
                 Purpose::Show { scene, targets, origin } => {
                     self.show(loading.ticket, scene.clone(), targets, *origin, loaded, now)
@@ -922,7 +891,10 @@ impl Engine {
                 scene.speed,
                 self.waker.clone(),
             )?)),
-            Loaded::Elsewhere => return Ok(()),
+            Loaded::Prepared(prepared) => {
+                MediaKind::Scene(Box::new(scene::Player::new(gpu, prepared, scene.speed)?))
+            }
+            Loaded::Scene(_) => return Err("The scene is not ready.".into()),
         };
         match origin {
             Origin::Request => {
@@ -962,10 +934,7 @@ impl Engine {
             }
             kind => kind,
         };
-        // Nobody would see it behind that.
-        let covered = targets.iter().any(|(id, _)| self.elsewhere.contains(id));
         let animate = origin != Origin::Reloaded
-            && !covered
             && kind != TransitionKind::Cut
             && scene.transition.duration_ms > 0;
 
@@ -995,12 +964,6 @@ impl Engine {
                 started: None,
             });
             screen.dirty = true;
-        }
-        // Everybody else who asks for something takes care of that.
-        if origin == Origin::Playlist {
-            self.end_elsewhere(targets);
-        } else {
-            self.elsewhere.retain(|id| !targets.iter().any(|(target, _)| target == id));
         }
         self.apply_volume(now);
         self.close_unused();
@@ -1166,10 +1129,18 @@ impl Engine {
             seed: (media.version % 1024) as f32 / 1024.0,
             ..Placement::covering(target)
         };
-        let picture = match &media.kind {
-            MediaKind::Still(picture) => picture,
+        let group = (shown.scaling == Scaling::Span).then(|| self.group(&shown.scene)).flatten();
+        let canvas;
+        let (image, size) = match &media.kind {
+            MediaKind::Still(picture) => (Image::Picture(picture), picture.upright_size()),
             #[cfg(feature = "video")]
-            MediaKind::Video(player) => &player.picture,
+            MediaKind::Video(player) => {
+                (Image::Picture(&player.picture), player.picture.upright_size())
+            }
+            MediaKind::Scene(player) => {
+                canvas = player.picture(shown.scaling, output, group);
+                (Image::Canvas(&canvas), (canvas.width, canvas.height))
+            }
             MediaKind::Shader { pipeline, time, .. } => {
                 let canvas = gpu.canvas(target.width, target.height);
                 gpu.draw_wallpaper(encoder, pipeline, *time, &canvas);
@@ -1178,19 +1149,12 @@ impl Engine {
                 return;
             }
         };
-        let group = (shown.scaling == Scaling::Span).then(|| self.group(&shown.scene)).flatten();
         let placement = Placement {
-            rect: layout::place(
-                shown.scaling,
-                picture.upright_size(),
-                output,
-                (target.width, target.height),
-                group,
-            ),
+            rect: layout::place(shown.scaling, size, output, (target.width, target.height), group),
             tile: shown.scaling == Scaling::Tile,
             ..placement
         };
-        gpu.draw(encoder, Image::Picture(picture), &placement, target);
+        gpu.draw(encoder, image, &placement, target);
     }
 
     /// Draws a preview and returns the work of writing it to disk.
@@ -1217,7 +1181,10 @@ impl Engine {
             },
             #[cfg(feature = "video")]
             Loaded::Video(_) => return Err("Previews are made from still pictures.".into()),
-            Loaded::Elsewhere => return Err("Only another program can draw this.".into()),
+            Loaded::Prepared(prepared) => {
+                MediaKind::Scene(Box::new(scene::Player::new(gpu, prepared, 1.0)?))
+            }
+            Loaded::Scene(_) => return Err("The scene is not ready.".into()),
         };
         let mut scene = Scene::new(Source::Color { color: String::new() });
         scene.effects.clone_from(&preview.effects);
@@ -1362,7 +1329,11 @@ impl Screen {
 
 impl Media {
     fn is_animated(&self) -> bool {
-        !matches!(self.kind, MediaKind::Still(_))
+        match &self.kind {
+            MediaKind::Still(_) => false,
+            MediaKind::Scene(player) => player.moves(),
+            _ => true,
+        }
     }
 
     fn decoder(&self) -> Option<&'static str> {
@@ -1381,6 +1352,11 @@ impl Media {
                 player.set_paused(paused, now);
                 // Sound carries on behind a fullscreen window; pictures need not.
                 if (visible || player.is_audible()) && player.advance(gpu, now) {
+                    self.version += 1;
+                }
+            }
+            MediaKind::Scene(player) => {
+                if player.advance(now, paused, visible, shader_step(config)) {
                     self.version += 1;
                 }
             }
@@ -1412,6 +1388,7 @@ impl Media {
             MediaKind::Still(_) => None,
             #[cfg(feature = "video")]
             MediaKind::Video(player) => player.next_change(now),
+            MediaKind::Scene(player) => player.next_change(now, paused, shader_step(config)),
             MediaKind::Shader { last, .. } => {
                 (!paused).then(|| last.map_or(now, |last| last + shader_step(config)))
             }
@@ -1439,13 +1416,6 @@ impl Placement<'_> {
 fn solid(gpu: &Gpu, color: [f32; 3]) -> Picture {
     let [r, g, b] = color.map(|c| (c * 255.0).round() as u8);
     gpu.picture_from_rgba(1, 1, &[r, g, b, 255])
-}
-
-/// Shrinks a size to what a texture can hold, keeping its shape.
-fn fit_texture((width, height): (u32, u32), max: u32) -> (u32, u32) {
-    let scale = (f64::from(max) / f64::from(width.max(height).max(1))).min(1.0);
-    let scaled = |v: u32| ((f64::from(v) * scale) as u32).clamp(1, max);
-    (scaled(width), scaled(height))
 }
 
 fn preview_output(preview: &Preview) -> Output {

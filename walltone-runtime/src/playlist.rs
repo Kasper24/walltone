@@ -146,12 +146,17 @@ impl Rotation {
 
     pub fn scene(&self) -> Scene {
         let style = &self.playlist.style;
+        let path = self.current().to_string();
+        let source = match self.playlist.properties.get(&path).cloned() {
+            Some(properties) => Source::Scene { path, properties },
+            None => Source::Auto { path },
+        };
         Scene {
             outputs: style.outputs.clone(),
             scaling: style.scaling,
             transition: style.transition.clone(),
             effects: style.effects.clone(),
-            ..Scene::new(Source::Auto { path: self.current().to_string() })
+            ..Scene::new(source)
         }
     }
 }
@@ -198,6 +203,7 @@ mod tests {
         let playlist = Playlist {
             items: ["/a.png", "/b.png", "/c.png"].map(String::from).to_vec(),
             interval_secs: 60,
+            properties: Default::default(),
             shuffle,
             style: PlaylistStyle::default(),
         };

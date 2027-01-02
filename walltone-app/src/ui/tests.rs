@@ -29,7 +29,6 @@ fn root() -> PathBuf {
         }
         for (name, value) in [
             ("WALLTONE_RUNTIME_BIN", runtime),
-            ("WALLTONE_ENGINE_BIN", root.join("no-engine")),
             ("XDG_DATA_HOME", root.join("data")),
             ("HOME", root.join("home")),
             ("WALLTONE_SOCKET", root.join("no-daemon")),
@@ -572,14 +571,14 @@ fn options_of_a_scene() {
     }
     window.click("Clock");
     assert!(!window.has("Clock size"));
-    window.harness.state_mut().look.engine.volume = 30;
+    window.harness.state_mut().look.scaling = Scaling::Fit;
     window.harness.run_steps(3);
     let looks = window.saved()["desktop"]["looks"].clone();
     assert_eq!(looks["City"]["own"], serde_json::json!({ "clock": "false" }));
-    assert_eq!(looks["City"]["engine"]["volume"], 30);
+    assert_eq!(looks["City"]["scaling"], "fit");
 
     // Others have their own options, or none that do something.
-    for (name, volume, speed) in [("Forest", 30, 1.0), ("Page", 100, 2.0)] {
+    for (name, scaling, speed) in [("Forest", Scaling::Fit, 1.0), ("Page", Scaling::Fill, 2.0)] {
         window.harness.key_press(Key::ArrowRight);
         window.harness.run_steps(3);
         // The tab stays until it is known that there is nothing to change.
@@ -588,7 +587,7 @@ fn options_of_a_scene() {
         let state = window.harness.state();
         assert_eq!(state.selection.as_ref().unwrap().name(), name);
         assert!(state.look.own.is_empty() && !state.has_options(false));
-        assert_eq!((state.look.engine.volume, state.look.speed), (volume, speed), "{name}");
+        assert_eq!((state.look.scaling, state.look.speed), (scaling, speed), "{name}");
         assert!(!window.has("Options"));
     }
     assert!(window.saved()["desktop"]["looks"]["Forest"].is_null());
@@ -597,7 +596,7 @@ fn options_of_a_scene() {
     let project = root().join("options/projects/City");
     let city = Wallpaper::from_project(&project).unwrap();
     let look = window.harness.state_mut().look_to_show(&city);
-    assert_eq!((look.own.len(), look.engine.volume), (1, 30));
+    assert_eq!((look.own.len(), look.scaling), (1, Scaling::Fit));
 
     window.harness.key_press(Key::ArrowLeft);
     window.harness.run_steps(3);

@@ -9,4 +9,3 @@ from what is listed here.
 - [ ] Try GNOME on Wayland, where it draws through Xwayland
 - [ ] Hand frames from the video decoder to the GPU without copying them. Hardware decoding
       copies each frame to the processor and back, which is most of what a 4K video costs
-- [ ] Draw Wallpaper Engine scenes in the daemon. They are left to `linux-wallpaperengine`

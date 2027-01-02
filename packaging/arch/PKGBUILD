@@ -5,8 +5,8 @@ pkgrel=1
 pkgdesc="Wallpaper and theme management application"
 arch=("x86_64")
 url="https://github.com/kasper24/walltone"
-license=("GPL3")
-depends=("linux-wallpaperengine" "ffmpeg" "alsa-lib" "fontconfig" "libgl" "libx11" "libxcursor" "libxi" "libxkbcommon"
+license=("GPL3" "MIT")
+depends=("ffmpeg" "alsa-lib" "fontconfig" "libgl" "libx11" "libxcursor" "libxi" "libxkbcommon"
          "libxkbcommon-x11" "libxrandr" "vulkan-icd-loader" "wayland")
 makedepends=("git" "cargo" "clang")
 # The C code in the Rust crates cannot be linked when GCC compiles it for LTO.
@@ -35,5 +35,5 @@ package() {
     install -Dm644 -t "${pkgdir}/usr/share/applications" walltone-app/walltone-app.desktop
     install -Dm644 assets/icon.png "${pkgdir}/usr/share/pixmaps/${_pkgname}.png"
     install -Dm644 assets/icon.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${_pkgname}.svg"
-    install -Dm644 -t "${pkgdir}/usr/share/licenses/${_pkgname}" LICENSE
+    install -Dm644 -t "${pkgdir}/usr/share/licenses/${_pkgname}" LICENSE walltone-scene/src/shader/LICENSE-MIT
 }

@@ -142,7 +142,7 @@ impl App {
             let on_battery = &mut config.pause_on_battery;
             let mut done =
                 style::switch(ui, on_battery, "Pause animations while on battery").changed();
-            row(ui, "Drawn wallpapers", |ui| {
+            row(ui, "Scenes and shaders", |ui| {
                 let slider = Slider::new(&mut config.shader_fps, 5..=144).suffix(" fps");
                 let response = ui.add(slider);
                 done |= finished(&response);
@@ -226,7 +226,7 @@ impl App {
             }
             if steam.engine.is_some() {
                 line(ui, true, "Wallpaper Engine is installed", "");
-            } else if cfg!(target_os = "linux") {
+            } else {
                 line(ui, false, "Wallpaper Engine is not installed", "Scenes need files from it.");
             }
             let can_install = steam.is_here() && steam.engine.is_none();
@@ -253,8 +253,7 @@ impl App {
             });
             let own = &mut self.settings.wallpaper_sources.wallpaper_engine_assets_folder;
             let is_found = steam.assets().is_some_and(|found| found == library::expand_home(own));
-            if cfg!(target_os = "linux") && (steam.engine.is_none() || !own.is_empty()) && !is_found
-            {
+            if (steam.engine.is_none() || !own.is_empty()) && !is_found {
                 ui.add_space(6.0);
                 ui.label(style::bold("Wallpaper Engine assets", 14.0));
                 path_field(ui, own, "Only if they are in an unusual place", || {
@@ -497,11 +496,7 @@ impl App {
     pub fn remove_wallpaper(&mut self) {
         self.settings.internal.last_wallpaper.clear();
         self.update_active();
-        self.service.send(Request::Clear { outputs: Vec::new(), after_ms: 0 });
-        self.jobs.run(|_| {
-            crate::engine::stop();
-            Event::Done
-        });
+        self.service.send(Request::Clear { outputs: Vec::new() });
     }
 }
 

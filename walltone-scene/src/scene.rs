@@ -20,6 +20,15 @@ impl Settings {
         Settings(values.collect())
     }
 
+    /// Changes one of them, given as text. What the wallpaper doesn't have is ignored.
+    pub fn change(&mut self, name: &str, text: &str) {
+        let Some(value) = self.0.get_mut(name) else { return };
+        *value = match value {
+            Value::Bool(_) => Value::Bool(text == "true" || text == "1"),
+            _ => Value::String(text.to_owned()),
+        };
+    }
+
     /// The value behind something that can be tied to a setting.
     pub fn resolve<'a>(&'a self, v: &'a Value) -> Value {
         let Some(own) = v.get("value") else { return v.clone() };
@@ -216,10 +225,9 @@ impl Model {
 impl Scene {
     pub fn read(files: &dyn Files, settings: &Settings) -> Result<Self> {
         // Scenes made from a GIF have their own name for it.
-        let json = match files.read("scene.json") {
-            Some(_) => files.json("scene.json")?,
-            None => files.json("gifscene.json")?,
-        };
+        let names = ["scene.json", "gifscene.json"];
+        let name = names.into_iter().find(|name| files.read(name).is_some());
+        let json = files.json(name.unwrap_or(names[0]))?;
         let general = Fields { json: json.get("general").unwrap_or(&Value::Null), settings };
         let view = general.json.get("orthogonalprojection").unwrap_or(&Value::Null);
         let side = |key| view.get(key).and_then(Value::as_f64).filter(|&n| n >= 1.0);
@@ -354,6 +362,15 @@ mod tests {
         assert!(f.flag("b", false) && !f.flag("c", true));
         assert_eq!(f.vec3("d", Vec3::ZERO), Vec3::new(0.5, 1.0, 2.0));
         assert_eq!((f.vec3("e", Vec3::ZERO), f.vec2("e")), (Vec3::splat(3.0), None));
+
+        let mut settings = settings.clone();
+        for (name, text) in [("look", "1"), ("strength", "0.75"), ("unknown", "9")] {
+            settings.change(name, text);
+        }
+        let f = Fields { json: &json, settings: &settings };
+        assert_eq!(f.number("a", 0.0), 0.75);
+        assert!(!f.flag("b", false) && f.flag("c", true));
+        assert_eq!(f.vec3("d", Vec3::ZERO), Vec3::new(0.5, 1.0, 2.0));
     }
 
     #[test]

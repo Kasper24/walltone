@@ -45,8 +45,7 @@ impl App {
             matches!(self.page, Page::Library(_) | Page::Discover(_) | Page::Playlists(_));
         let shown = has_dock && !self.viewer.open;
         self.show_marks(context, shown);
-        let nothing = self.status.is_none() && self.scenes.is_empty();
-        let shown = shown && !nothing && !self.is_marking();
+        let shown = shown && self.status.is_some() && !self.is_marking();
         floating(context, Id::new("dock"), shown, |ui| self.dock(ui));
     }
 
@@ -77,10 +76,7 @@ impl App {
         let scenes = outputs.filter_map(|output| output.scene.as_ref());
         let mut names: Vec<_> = match &self.current {
             Some(current) if self.active.len() <= 1 => vec![current.name.clone()],
-            _ => scenes
-                .map(|scene| super::file_name(scene.source.label()))
-                .chain(self.scenes.iter().cloned())
-                .collect(),
+            _ => scenes.map(|scene| self.name_of(scene.source.label())).collect(),
         };
         names.dedup();
         let title = if names.is_empty() { "No wallpaper".into() } else { names.join("  ·  ") };

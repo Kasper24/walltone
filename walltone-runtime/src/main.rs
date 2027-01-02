@@ -17,6 +17,7 @@ mod memory;
 mod platform;
 mod playlist;
 mod power;
+mod scene;
 mod state;
 #[cfg(feature = "video")]
 mod video;

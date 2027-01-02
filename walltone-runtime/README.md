@@ -1,7 +1,7 @@
 # walltone-runtime
 
-Walltone's wallpaper program. It shows images, videos and shaders behind your
-windows, on Wayland, X11, Windows and macOS, and is one program with two halves:
+Walltone's wallpaper program. It shows images, videos, shaders and the scenes of Wallpaper
+Engine behind your windows, on Wayland, X11, Windows and macOS, and is one program with two halves:
 
 - a **daemon**, which owns the wallpaper and draws it with the GPU
 - a **command line**, which tells the daemon what to do and starts it when needed
@@ -53,8 +53,18 @@ The daemon remembers what it was showing and brings it back, so run
 spawn-at-startup "walltone-runtime" "daemon"
 ```
 
-Wallpaper Engine scenes are not drawn by the daemon. If you use them, run
-`walltone-app restore` instead, which brings back both.
+## Scenes from Wallpaper Engine
+
+The folder of a scene is a wallpaper too. Scenes share files that come with Wallpaper Engine, so
+say where yours is. The Walltone app does this by itself.
+
+```sh
+walltone-runtime config --scene-assets ~/.local/share/Steam/steamapps/common/wallpaper_engine/assets
+walltone-runtime set ~/.local/share/Steam/steamapps/workshop/content/431960/3154020975
+```
+
+[What they cannot do yet](../ROADMAP.md#wallpaper-engine) is on the roadmap. Scenes are drawn as
+often as shaders.
 
 ## Your own shaders
 

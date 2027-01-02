@@ -2421,6 +2421,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -2447,6 +2448,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "888d6a9739e031c3a0e4ee8626f186744a8dde82dd0d4904fe8a7cf748ddf40f"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -5052,8 +5068,6 @@ dependencies = [
  "walltone-protocol",
  "wayland-client",
  "wayland-protocols",
- "wayland-protocols-wlr",
- "wayland-server",
  "wgpu 27.0.1",
  "winreg",
  "winresource",
@@ -5084,6 +5098,7 @@ dependencies = [
  "ffmpeg-next",
  "image",
  "interprocess",
+ "jiff",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -5096,6 +5111,7 @@ dependencies = [
  "serde_json",
  "smithay-client-toolkit 0.21.1",
  "walltone-protocol",
+ "walltone-scene",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -5245,7 +5261,6 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
- "wayland-server",
 ]
 
 [[package]]
@@ -5311,7 +5326,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
- "wayland-server",
 ]
 
 [[package]]
@@ -5323,19 +5337,6 @@ dependencies = [
  "proc-macro2",
  "quick-xml",
  "quote",
-]
-
-[[package]]
-name = "wayland-server"
-version = "0.31.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
-dependencies = [
- "bitflags 2.13.2",
- "downcast-rs",
- "rustix 1.1.7",
- "wayland-backend",
- "wayland-scanner",
 ]
 
 [[package]]

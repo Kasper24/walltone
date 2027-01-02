@@ -6,14 +6,18 @@ use super::pictures::Origin;
 use super::slider::Slider;
 use super::style::{self, card, choice, row};
 use super::{icons, App, Page, Selection};
-use crate::events::{Event, Pick};
+use crate::events::Pick;
 use crate::library::{Kind, Wallpaper};
 use crate::settings::{Playlist, Timing};
 use egui::{
     pos2, vec2, Color32, Context, Key, Modifiers, Rect, Sense, Shadow, Ui, WidgetInfo, WidgetType,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use walltone_protocol::{PlaylistStyle, Request, Scaling, Target, TransitionKind};
+use walltone_protocol::{PlaylistStyle, Properties, Request, Scaling, Target, TransitionKind};
+
+/// What is playing, and how its scenes were set up.
+pub type Followed = (Playlist, BTreeMap<String, Properties>);
 
 /// Which playlist it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -629,6 +633,17 @@ impl App {
         paths.iter().map(expand).collect()
     }
 
+    /// How the scenes that can be in a playlist were set up, by their folders.
+    fn playlist_properties(&self) -> BTreeMap<String, Properties> {
+        let scenes = self.shelves.get(&Kind::Project).into_iter().flat_map(|shelf| &shelf.all);
+        let changed = scenes.filter(|wallpaper| wallpaper.is_scene()).filter_map(|scene| {
+            let look = self.settings.desktop.looks.get(&scene.key())?;
+            let path = scene.path.to_string_lossy().into_owned();
+            (!look.own.is_empty()).then(|| (path, look.own.clone()))
+        });
+        changed.collect()
+    }
+
     fn playlist_style(&self) -> PlaylistStyle {
         let target = |id: &String| Target { id: id.clone(), scaling: None };
         PlaylistStyle {
@@ -651,6 +666,7 @@ impl App {
             items: self.playlist_paths(list, items),
             interval_secs: seconds(timing),
             shuffle: timing.shuffle,
+            properties: self.playlist_properties(),
             style: self.playlist_style(),
         };
         self.followed = None;
@@ -679,7 +695,12 @@ impl App {
                 (own.items.clone(), own.folders.clone())
             }
         };
+        if self.viewer.open {
+            // Options may still be changing.
+            return;
+        }
         let wanted = Playlist { name: String::new(), items, folders, timing };
+        let wanted = (wanted, self.playlist_properties());
         if self.followed.is_none() {
             self.followed = Some(wanted);
             return;
@@ -688,7 +709,7 @@ impl App {
             return;
         }
         // One from before an update would not understand.
-        let Some(status) = self.status.as_ref().filter(|status| status.protocol >= 3) else {
+        let Some(status) = self.status.as_ref().filter(|status| status.protocol >= 4) else {
             return;
         };
         let Some(style) = status.playlist.as_ref().map(|running| running.playlist.style.clone())
@@ -699,13 +720,15 @@ impl App {
             // Once everything has been found.
             return;
         }
+        let properties = wanted.1.clone();
         self.followed = Some(wanted);
         let items = self.playlist_paths(list, &self.playlist_items(list));
         if items.is_empty() {
             return self.stop_playlist();
         }
         let (interval_secs, shuffle) = (seconds(timing), timing.shuffle);
-        let playlist = walltone_protocol::Playlist { items, interval_secs, shuffle, style };
+        let playlist =
+            walltone_protocol::Playlist { items, interval_secs, shuffle, properties, style };
         self.service.send(Request::UpdatePlaylist(playlist));
     }
 
@@ -722,53 +745,20 @@ impl App {
     }
 
     fn start_playlist(&mut self, playlist: walltone_protocol::Playlist) {
-        // Scenes would cover it, or be covered by it.
-        let outputs: Vec<String> = playlist.style.outputs.iter().map(|t| t.id.clone()).collect();
-        let last = &mut self.settings.internal.last_wallpaper;
-        last.retain(|output, _| !outputs.is_empty() && !outputs.contains(output));
-        // It asks for scenes with what is in the settings.
-        self.save();
-        let screens = crate::engine::remembered(&self.settings.internal.last_wallpaper, &[]);
-        let settings = self.settings.clone();
-        let service = self.service.clone();
-        self.jobs.run(move |_| {
-            let ended = match crate::engine::is_running() {
-                true => crate::engine::show(&screens, &settings),
-                false => Ok(()),
-            };
-            // Not before that, or the first scene would be ended too.
-            service.send(Request::Playlist(playlist));
-            ended.map_or_else(Event::Problem, |()| Event::Done)
-        });
+        if let Some(assets) = crate::apply::scene_assets(&self.settings) {
+            self.service.send(assets);
+        }
+        self.service.send(Request::Playlist(playlist));
         self.update_active();
     }
 
     /// What is on the screen stays there.
     fn stop_playlist(&mut self) {
-        let running = self.status.as_ref().and_then(|status| status.playlist.as_ref());
-        let shown = running.and_then(|running| {
-            let folder = std::path::PathBuf::from(running.current.as_ref()?);
-            let scene = Wallpaper::from_project(&folder).ok()?;
-            let ids: Vec<_> =
-                running.playlist.style.outputs.iter().map(|target| target.id.clone()).collect();
-            Some((scene, ids))
-        });
-        if let Some((scene, mut outputs)) = shown {
-            if outputs.is_empty() {
-                let all = self.status.iter().flat_map(|status| &status.outputs);
-                outputs = all.map(|status| status.output.id.clone()).collect();
-            }
-            // Only we can bring this back when the computer starts the next time.
-            let look = self.settings.desktop.looks.get(&scene.key()).cloned().unwrap_or_default();
-            let saved = crate::apply::saved_scene(&scene, &look, &outputs);
-            let last = &mut self.settings.internal.last_wallpaper;
-            last.extend(outputs.into_iter().map(|output| (output, saved.clone())));
-        }
         self.service.send(Request::StopPlaylist);
     }
 
     /// What something from a playlist is called in the library.
-    fn name_of(&self, path: &str) -> String {
+    pub fn name_of(&self, path: &str) -> String {
         let place = std::path::Path::new(path);
         // The names of folders are ids.
         let id = place.file_name().and_then(|name| name.to_str()).unwrap_or_default();

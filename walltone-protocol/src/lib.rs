@@ -9,9 +9,10 @@ pub mod paths;
 pub use client::{daemon_binary, Client, ClientError};
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Bumped whenever a change would confuse an older client.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestEnvelope {
@@ -45,9 +46,6 @@ pub enum Request {
     Clear {
         #[serde(default)]
         outputs: Vec<String>,
-        /// Keep drawing them for this long, until another program covers them.
-        #[serde(default)]
-        after_ms: u64,
     },
     /// Pause or resume animation. Toggles when `paused` is omitted.
     Pause {
@@ -71,7 +69,8 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Source {
-    /// Work out the kind from the file extension.
+    /// Work out the kind from the file extension, or from what is in the folder of a
+    /// Wallpaper Engine project.
     Auto {
         path: String,
     },
@@ -85,11 +84,22 @@ pub enum Source {
     Shader {
         path: String,
     },
+    /// The folder of a scene made with Wallpaper Engine.
+    Scene {
+        path: String,
+        /// What was changed about it, by the name of the property.
+        #[serde(default, skip_serializing_if = "Properties::is_empty")]
+        properties: Properties,
+    },
     /// A solid `#rrggbb` fill.
     Color {
         color: String,
     },
 }
+
+/// What people changed about a Wallpaper Engine project, as text: `true`, `0.5`, or
+/// `1.0 0.5 0.0` for a colour.
+pub type Properties = BTreeMap<String, String>;
 
 impl Source {
     pub fn label(&self) -> &str {
@@ -97,7 +107,8 @@ impl Source {
             Self::Auto { path }
             | Self::Image { path }
             | Self::Video { path }
-            | Self::Shader { path } => path,
+            | Self::Shader { path }
+            | Self::Scene { path, .. } => path,
             Self::Color { color } => color,
         }
     }
@@ -170,7 +181,7 @@ pub struct Scene {
     /// Video sound. Omit to use the daemon-wide setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mute: Option<bool>,
-    /// Playback rate for videos and shaders.
+    /// Playback rate for everything that moves.
     #[serde(default = "one")]
     pub speed: f32,
 }
@@ -363,6 +374,9 @@ pub struct Playlist {
     pub interval_secs: u64,
     #[serde(default)]
     pub shuffle: bool,
+    /// What was changed about some of the Wallpaper Engine projects, by their folders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, Properties>,
     /// Everything but the source is reused for each item.
     #[serde(flatten)]
     pub style: PlaylistStyle,
@@ -421,13 +435,16 @@ pub struct Config {
     pub volume: f32,
     pub mute: bool,
     pub pause_on_battery: bool,
-    /// Upper bound for shader wallpapers, which can otherwise run at any rate.
+    /// Upper bound for shaders and scenes, which can otherwise run at any rate.
     pub shader_fps: u32,
+    /// The `assets` folder of Wallpaper Engine, which its scenes need.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_assets: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { volume: 0.5, mute: true, pause_on_battery: true, shader_fps: 30 }
+        Self { volume: 0.5, mute: true, pause_on_battery: true, shader_fps: 30, scene_assets: None }
     }
 }
 
@@ -438,6 +455,7 @@ pub struct ConfigPatch {
     pub mute: Option<bool>,
     pub pause_on_battery: Option<bool>,
     pub shader_fps: Option<u32>,
+    pub scene_assets: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -524,6 +542,7 @@ mod tests {
             items: vec!["/walls".into()],
             interval_secs: 60,
             shuffle: true,
+            properties: [("/walls/1".into(), [("a".into(), "1".into())].into())].into(),
             style: PlaylistStyle::default(),
         };
         for request in [Request::Ping, Request::Set(scene), Request::Playlist(playlist)] {

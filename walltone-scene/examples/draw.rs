@@ -61,7 +61,8 @@ fn main() {
             Ok((renderer, pixels)) => {
                 let ms = started.elapsed().as_millis();
                 let megabytes = renderer.target_bytes() >> 20;
-                println!("{name}: {ms} ms, {megabytes} MB drawn into");
+                let still = if renderer.moves() { "" } else { ", still" };
+                println!("{name}: {ms} ms, {megabytes} MB drawn into{still}");
                 renderer.problems.iter().for_each(|p| println!("    {}", p.replace('\n', " ")));
                 let file = out.join(format!("{name}.png"));
                 image::save_buffer(file, &pixels, size[0], size[1], image::ColorType::Rgb8)
@@ -98,8 +99,8 @@ fn draw(
     };
     let files = Layers(vec![&*own, assets]);
     let project = Folder(folder.to_owned()).json("project.json").unwrap_or_default();
-    let mut renderer =
-        Renderer::new(device, queue, &files, &Settings::from_project(&project), size)?;
+    let settings = Settings::from_project(&project);
+    let mut renderer = Renderer::new(device, queue, &files, &settings, |_| vec![size])?.remove(0);
     // Some effects build up over several frames.
     for frame in (0..15).rev() {
         let time = (time - f64::from(frame) / 30.0).max(0.0);
