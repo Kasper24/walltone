@@ -8,6 +8,7 @@ rust-version.workspace = true
 license = "GPL-3.0 AND MIT"
 
 [dependencies]
+bytemuck = "1"
 glam = { version = "0.30", default-features = false, features = ["std"] }
 image.workspace = true
 lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-decode", "safe-encode"] }

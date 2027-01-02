@@ -5124,6 +5124,7 @@ dependencies = [
 name = "walltone-scene"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam",
  "image",
  "lz4_flex",

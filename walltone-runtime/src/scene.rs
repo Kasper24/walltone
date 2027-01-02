@@ -111,8 +111,8 @@ impl Project {
         let mut time = 0.0;
         if for_preview {
             time = PREVIEW_TIME;
-            for renderer in &mut renderers {
-                for frame in (0..PREVIEW_FRAMES).rev() {
+            for frame in (0..PREVIEW_FRAMES).rev() {
+                for renderer in &mut renderers {
                     draw(renderer, time - f64::from(frame) * FRAME, FRAME);
                 }
             }

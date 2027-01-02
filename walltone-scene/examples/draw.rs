@@ -1,8 +1,9 @@
 //! Draws scenes into PNG files.
 //!
 //! `cargo run --release -p walltone-scene --example draw -- <steamapps> <output folder>
-//! [size=1280x720] [time=5] [gpu=<part of its name>] <Workshop id, or folder of a wallpaper>...`
-//! Without ids it draws every scene there is.
+//! [size=1280x720] [time=5] [gpu=<part of its name>] [frames=0] <Workshop id, or folder>...`
+//! Without ids it draws every scene there is. With `frames` it then draws that many more, and says
+//! how long one takes.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -12,7 +13,7 @@ use walltone_scene::render::{self, Moment, Renderer};
 use walltone_scene::scene::Settings;
 
 fn main() {
-    let (mut size, mut time, mut gpu) = ([1280, 720], 5.0, String::new());
+    let (mut size, mut time, mut gpu, mut frames) = ([1280, 720], 5.0, String::new(), 0);
     let mut rest = Vec::new();
     for arg in std::env::args().skip(1) {
         match arg.split_once('=') {
@@ -22,6 +23,7 @@ fn main() {
             }
             Some(("time", v)) => time = v.parse().unwrap(),
             Some(("gpu", v)) => gpu = v.to_lowercase(),
+            Some(("frames", v)) => frames = v.parse().unwrap(),
             _ => rest.push(arg),
         }
     }
@@ -58,11 +60,14 @@ fn main() {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let started = Instant::now();
         match draw(&device, &queue, &folder, &assets, size, time) {
-            Ok((renderer, pixels)) => {
+            Ok((mut renderer, pixels)) => {
                 let ms = started.elapsed().as_millis();
                 let megabytes = renderer.target_bytes() >> 20;
                 let still = if renderer.moves() { "" } else { ", still" };
                 println!("{name}: {ms} ms, {megabytes} MB drawn into{still}");
+                if frames > 0 {
+                    println!("    {}", measure(&device, &mut renderer, time, frames));
+                }
                 renderer.problems.iter().for_each(|p| println!("    {}", p.replace('\n', " ")));
                 let file = out.join(format!("{name}.png"));
                 image::save_buffer(file, &pixels, size[0], size[1], image::ColorType::Rgb8)
@@ -108,6 +113,20 @@ fn draw(
     }
     let pixels = read_back(device, queue, renderer.picture(), size);
     Ok((renderer, pixels))
+}
+
+/// How many milliseconds a frame takes: until it's sent to the GPU, and until it's done.
+fn measure(device: &wgpu::Device, renderer: &mut Renderer, time: f64, frames: u32) -> String {
+    let (mut sent, started) = (0.0, Instant::now());
+    for frame in 1..=frames {
+        let begun = Instant::now();
+        let time = time + f64::from(frame) / 30.0;
+        renderer.draw(&Moment { time, passed: 1.0 / 30.0, ..Moment::default() });
+        sent += begun.elapsed().as_secs_f64();
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU");
+    }
+    let each = |seconds: f64| seconds * 1000.0 / f64::from(frames);
+    format!("{:.2} ms to send, {:.2} ms in all", each(sent), each(started.elapsed().as_secs_f64()))
 }
 
 /// The colours of a picture on the GPU.

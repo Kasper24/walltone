@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
+use super::particles::Look;
 use crate::files::Files;
 use crate::material::{self, Action, Effect, Pass};
+use crate::particles::System;
 use crate::scene::{Layer, Scene};
 
 /// Index into [`Plan::targets`].
@@ -73,6 +75,8 @@ pub enum View {
     Fill,
     /// The layer at its place in the scene.
     Place,
+    /// Particles, which are where they are.
+    Particles,
 }
 
 /// One round of drawing.
@@ -90,6 +94,8 @@ pub struct Draw {
     pub inputs: BTreeMap<u32, String>,
     /// The layer it belongs to.
     pub layer: Option<usize>,
+    /// The particles it shows.
+    pub particles: Option<Particles>,
     /// Colour and opacity of the layer, where they apply.
     pub color: Vec4,
     /// Start from an empty picture.
@@ -114,10 +120,22 @@ pub struct Placed {
     pub no_padding: bool,
 }
 
+/// Particles of one kind.
+#[derive(Clone, Copy, Debug)]
+pub struct Particles {
+    /// Index into [`Plan::crowds`].
+    pub crowd: usize,
+    /// Which of the systems of the crowd it is.
+    pub system: usize,
+    pub look: Look,
+}
+
 #[derive(Debug, Default)]
 pub struct Plan {
     pub targets: Vec<Target>,
     pub layers: Vec<Placed>,
+    /// Objects made of particles.
+    pub crowds: Vec<usize>,
     pub steps: Vec<Step>,
     pub problems: Vec<String>,
 }
@@ -205,8 +223,11 @@ impl Planner<'_> {
             return;
         }
         let object = &self.scene.objects[index];
-        let Some(layer) = &object.layer else { return };
         let shown = self.scene.shown(object);
+        if let Some(system) = object.particles.as_ref().filter(|_| shown) {
+            self.particles(index, system);
+        }
+        let Some(layer) = &object.layer else { return };
         if !shown && !self.wanted.contains(&object.id) {
             return;
         }
@@ -218,6 +239,37 @@ impl Planner<'_> {
         }
         if let Err(e) = self.layer(index, layer, shown, size_of) {
             self.plan.problems.push(format!("layer {} ({}): {e}", object.id, object.name));
+        }
+    }
+
+    fn particles(&mut self, index: usize, system: &System) {
+        self.plan.crowds.push(index);
+        let crowd = self.plan.crowds.len() - 1;
+        for (number, system) in system.all().into_iter().enumerate() {
+            let pass = match material::read(self.files, &system.material) {
+                Ok(passes) => passes.into_iter().next(),
+                Err(e) => {
+                    self.plan
+                        .problems
+                        .push(format!("particles {}: {e}", self.scene.objects[index].id));
+                    None
+                }
+            };
+            let Some(mut pass) = pass else { continue };
+            let look = Look::new(self.files, system, &mut pass);
+            self.plan.steps.push(Step::Draw(Box::new(Draw {
+                blend: Blend::new(&pass.blending),
+                pass,
+                target: SCENE,
+                view: View::Particles,
+                previous: None,
+                names: HashMap::new(),
+                inputs: BTreeMap::new(),
+                layer: None,
+                particles: Some(Particles { crowd, system: number, look }),
+                color: Vec4::ONE,
+                clear: false,
+            })));
         }
     }
 
@@ -281,6 +333,7 @@ impl Planner<'_> {
             names: HashMap::new(),
             inputs: BTreeMap::new(),
             layer: Some(layer_index),
+            particles: None,
             color: Vec4::ONE,
             clear: false,
         };
@@ -431,6 +484,7 @@ impl Planner<'_> {
                 names: names.clone(),
                 inputs: BTreeMap::new(),
                 layer: None,
+                particles: None,
                 color: Vec4::ONE,
                 clear: false,
             })));
@@ -476,6 +530,9 @@ mod tests {
             let pass = json!({"shader": name, "blending": blending, "textures": [name]});
             add(&format!("materials/{name}.json"), json!({"passes": [pass]}));
         }
+        add("child.json", json!({"material": "materials/e.json"}));
+        let children = json!([{"name": "child.json"}]);
+        add("snow.json", json!({"material": "materials/a.json", "children": children}));
         add("e.json", json!({"passes": [{"material": "materials/e.json"}]}));
         let pass = json!({"shader": "last", "blending": "normal"});
         add("materials/util/effectpassthrough.json", json!({"passes": [pass]}));
@@ -533,5 +590,17 @@ mod tests {
         assert_eq!(shaders, ["a", "a", "e", "last"]);
         let Step::Draw(effect) = &plan.steps[2] else { panic!("not a round") };
         assert_eq!(effect.names["_rt_imageLayerComposite_2_a"], rounds[0].1);
+    }
+
+    #[test]
+    fn particles_are_drawn_in_their_turn() {
+        let plan = plan_of(json!([
+            {"id": 1, "particle": "snow.json"},
+            {"id": 2, "image": "models/a.json", "size": "10 20"},
+            {"id": 3, "particle": "snow.json"}]));
+        let particles = [("a", SCENE, View::Particles), ("e", SCENE, View::Particles)];
+        let picture = [("a", SCENE, View::Place)];
+        assert_eq!(rounds(&plan), [&particles[..], &picture, &particles].concat());
+        assert_eq!(plan.crowds, [0, 2]);
     }
 }

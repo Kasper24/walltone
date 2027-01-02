@@ -4,6 +4,7 @@ use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use serde_json::{Map, Value};
 
 use crate::files::Files;
+use crate::particles::System;
 use crate::{Error, Result};
 
 /// The settings a wallpaper offers, with what the user picked.
@@ -147,6 +148,8 @@ pub struct Object {
     pub dependencies: Vec<i64>,
     /// `None` for what isn't drawn yet, and for objects that only hold others.
     pub layer: Option<Layer>,
+    /// Snow, sparks and the like.
+    pub particles: Option<System>,
 }
 
 /// Where something is, relative to what it belongs to. The y axis points up.
@@ -241,6 +244,7 @@ impl Scene {
             threshold: general.number("bloomthreshold", 0.65),
             tint: general.vec3("bloomtint", Vec3::ONE),
         });
+        let version = json.get("version").and_then(Value::as_i64).unwrap_or(0);
         let objects = json.get("objects").and_then(Value::as_array).into_iter().flatten();
         Ok(Scene {
             size: side("width").zip(side("height")).map(|(w, h)| Vec2::new(w as f32, h as f32)),
@@ -250,7 +254,9 @@ impl Scene {
             parallax,
             ambient: general.vec3("ambientcolor", Vec3::ZERO),
             skylight: general.vec3("skylightcolor", Vec3::ZERO),
-            objects: objects.map(|json| Object::read(files, Fields { json, settings })).collect(),
+            objects: objects
+                .map(|json| Object::read(files, Fields { json, settings }, version))
+                .collect(),
         })
     }
 
@@ -286,7 +292,7 @@ impl Scene {
 }
 
 impl Object {
-    fn read(files: &dyn Files, f: Fields) -> Self {
+    fn read(files: &dyn Files, f: Fields, version: i64) -> Self {
         let whole = |key| f.json.get(key).and_then(Value::as_i64);
         let needed = f.json.get("dependencies").and_then(Value::as_array).into_iter().flatten();
         Object {
@@ -302,6 +308,9 @@ impl Object {
             parallax_depth: f.vec2("parallaxDepth").unwrap_or(Vec2::ONE),
             dependencies: needed.filter_map(Value::as_i64).collect(),
             layer: f.text("image").and_then(|path| Layer::read(files, &path, f).ok()),
+            particles: f
+                .text("particle")
+                .and_then(|path| System::read(files, &path, f, version).ok()),
         }
     }
 }

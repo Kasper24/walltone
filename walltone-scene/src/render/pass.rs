@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 use glam::{Mat3, Mat4, Vec2, Vec4};
 use wgpu::{ShaderStages, TextureFormat};
 
+use super::particles;
 use super::plan::Blend;
 use crate::shader::{
     ConstantValue, FRAME_BLOCK_BINDING, PassShader, ScalarKind, UniformMember, UniformType,
@@ -53,6 +54,10 @@ pub struct Values {
     pub ambient: glam::Vec3,
     pub skylight: glam::Vec3,
     pub frame_time: f32,
+    /// Where it's seen from.
+    pub eye: glam::Vec3,
+    /// Extra values for particles.
+    pub extra: [Vec4; 2],
 }
 
 enum Value {
@@ -102,7 +107,9 @@ impl Values {
             "g_ParallaxPosition" => List([self.pointer.x, self.pointer.y, 0.0, 0.0]),
             "g_LightAmbientColor" => vec3(self.ambient),
             "g_LightSkylightColor" => vec3(self.skylight),
-            "g_EyePosition" => List([0.0, 0.0, 1.0, 0.0]),
+            "g_EyePosition" => vec3(self.eye),
+            "g_RenderVar0" => vec4(self.extra[0]),
+            "g_RenderVar1" => vec4(self.extra[1]),
             "g_ViewUp" | "g_OrientationUp" => List([0.0, 1.0, 0.0, 0.0]),
             "g_ViewRight" | "g_OrientationRight" => List([1.0, 0.0, 0.0, 0.0]),
             "g_OrientationForward" => List([0.0, 0.0, 1.0, 0.0]),
@@ -136,6 +143,16 @@ pub struct Kind {
     pub blend: Blend,
     /// Leave the opacity of what is there alone.
     pub keep_alpha: bool,
+    pub shape: Shape,
+}
+
+/// What a round draws.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shape {
+    Rectangle,
+    /// One rectangle for each particle.
+    Particles,
+    Ribbon,
 }
 
 fn vertex_format(ty: UniformType) -> wgpu::VertexFormat {
@@ -211,6 +228,7 @@ impl Setup {
             .map(|attribute| wgpu::VertexAttribute {
                 format: vertex_format(attribute.ty),
                 offset: match attribute.name.as_str() {
+                    name if kind.shape != Shape::Rectangle => particles::offset(name),
                     "a_Position" | "a_PositionVec4" | "a_PositionC1" => 0,
                     "a_TexCoord" => 3 * 4,
                     "a_Color" => 5 * 4,
@@ -219,11 +237,15 @@ impl Setup {
                 shader_location: attribute.location,
             })
             .collect();
+        let mut module = shader.program.module.clone();
+        if kind.shape == Shape::Particles
+            && let Some(place) = reflection.attribute("a_TexCoordVec4")
+        {
+            find_corners(&mut module, place.location);
+        }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(
-                shader.program.module.clone(),
-            )),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
@@ -257,8 +279,14 @@ impl Setup {
                 entry_point: Some(&reflection.vertex_entry),
                 compilation_options: compilation_options.clone(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: VERTEX,
-                    step_mode: wgpu::VertexStepMode::Vertex,
+                    array_stride: match kind.shape {
+                        Shape::Rectangle => VERTEX,
+                        Shape::Particles | Shape::Ribbon => particles::VERTEX,
+                    },
+                    step_mode: match kind.shape {
+                        Shape::Particles => wgpu::VertexStepMode::Instance,
+                        Shape::Rectangle | Shape::Ribbon => wgpu::VertexStepMode::Vertex,
+                    },
                     attributes: &attributes,
                 })],
             },
@@ -279,6 +307,56 @@ impl Setup {
         });
         Setup { layout, textures, pipeline, moves: reads_time(shader) }
     }
+}
+
+/// Makes a shader read a particle only once: the first two numbers of the input at `location` say
+/// which of its four corners it is, which the GPU knows by itself.
+fn find_corners(module: &mut naga::Module, location: u32) {
+    use naga::{BinaryOperator, Expression as E, Literal, Scalar, Span, Statement, TypeInner};
+    let mut add = |inner| module.types.insert(naga::Type { name: None, inner }, Span::UNDEFINED);
+    let whole = add(TypeInner::Scalar(Scalar::U32));
+    let vec4 = add(TypeInner::Vector { size: naga::VectorSize::Quad, scalar: Scalar::F32 });
+    let mut entries = module.entry_points.iter_mut();
+    let Some(entry) = entries.find(|entry| entry.stage == naga::ShaderStage::Vertex) else {
+        return;
+    };
+    let main = &mut entry.function;
+    let is_place = |argument: &naga::FunctionArgument| {
+        let binding = argument.binding.as_ref();
+        matches!(binding, Some(naga::Binding::Location { location: l, .. }) if *l == location)
+    };
+    let Some(place) = main.arguments.iter().position(is_place) else { return };
+    main.arguments.push(naga::FunctionArgument {
+        name: None,
+        ty: whole,
+        binding: Some(naga::Binding::BuiltIn(naga::BuiltIn::VertexIndex)),
+    });
+    // Each input is first put where the rest of the shader looks for it.
+    let (all, body) = (&mut main.expressions, &mut main.body);
+    let from_place = |statement: &Statement| match statement {
+        Statement::Store { value, .. } => {
+            matches!(all[*value], E::FunctionArgument(i) if i as usize == place)
+        }
+        _ => false,
+    };
+    let Some(at) = body.iter().position(from_place) else { return };
+    let Statement::Store { pointer, value } = body[at] else { return };
+    let mut add = |expression| all.append(expression, Span::UNDEFINED);
+    let corner = add(E::FunctionArgument(main.arguments.len() as u32 - 1));
+    let one = add(E::Literal(Literal::U32(1)));
+    let start = all.len();
+    let mut add = |expression| all.append(expression, Span::UNDEFINED);
+    let parts = [BinaryOperator::And, BinaryOperator::ShiftRight].map(|op| {
+        let part = add(E::Binary { op, left: corner, right: one });
+        add(E::As { expr: part, target: Scalar::F32 })
+    });
+    let rest = [2, 3].map(|index| add(E::AccessIndex { base: value, index }));
+    let components = [parts, rest].concat();
+    let value = add(E::Compose { ty: vec4, components });
+    let mut block = naga::Block::new();
+    block.push(Statement::Emit(all.range_from(start)), Span::UNDEFINED);
+    block.push(Statement::Store { pointer, value }, Span::UNDEFINED);
+    body.splice(at..=at, block);
 }
 
 /// Whether a shader makes something of the time that passes.
@@ -445,11 +523,41 @@ impl Round {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass, corners: &wgpu::Buffer, image: usize) {
-        let Some(pictures) = self.pictures.get(image).or(self.pictures.first()) else { return };
+        self.set(pass, image);
+        pass.set_vertex_buffer(0, corners.slice(..));
+        pass.draw(0..4, 0..1);
+    }
+
+    /// Gets everything ready except for what is drawn.
+    pub fn set(&self, pass: &mut wgpu::RenderPass, image: usize) {
+        let pictures = self.pictures.get(image).unwrap_or(&self.pictures[0]);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_bind_group(1, pictures, &[]);
-        pass.set_vertex_buffer(0, corners.slice(..));
-        pass.draw(0..4, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_come_from_the_gpu() {
+        let text = "#version 450
+            layout(location = 1) in vec3 a_Position;
+            layout(location = 4) in vec4 a_TexCoordVec4;
+            layout(location = 0) out vec2 place;
+            void main() { place = a_TexCoordVec4.xy; gl_Position = vec4(a_Position, 1.0); }";
+        let mut front = naga::front::glsl::Frontend::default();
+        let options = naga::front::glsl::Options::from(naga::ShaderStage::Vertex);
+        let mut module = front.parse(&options, text).unwrap();
+        find_corners(&mut module, 4);
+        let [entry] = &module.entry_points[..] else { panic!("not one shader") };
+        let last = entry.function.arguments.last().unwrap();
+        let corner = naga::Binding::BuiltIn(naga::BuiltIn::VertexIndex);
+        assert_eq!((entry.function.arguments.len(), &last.binding), (3, &Some(corner)));
+        let all = naga::valid::ValidationFlags::all();
+        let mut validator = naga::valid::Validator::new(all, Default::default());
+        validator.validate(&module).unwrap();
     }
 }

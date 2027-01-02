@@ -1,28 +1,34 @@
 //! Draws scenes with the GPU.
 
+mod particles;
 mod pass;
 mod picture;
 mod plan;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 use wgpu::TextureFormat;
 
 use crate::files::Files;
-use crate::scene::{Scene, Settings, numbers};
+use crate::particles::Surroundings;
+use crate::scene::{Object, Scene, Settings, numbers};
 use crate::shader::Translator;
 use crate::tex::Texture;
 use crate::{Error, Result};
-use pass::{Bound, Kind, Round, Setup, Values, rectangle};
+use particles::{Crowds, perspective};
+use pass::{Bound, Kind, Round, Setup, Shape, Values, rectangle};
 use picture::{Picture, Prepared};
 pub use plan::Plan;
 use plan::{BEHIND, Blend, Draw, PixelFormat, SCENE, Step, TargetId, View};
 
 /// Size of the values that are the same for a whole frame.
 const FRAME_BLOCK: u64 = 944;
+
+/// From how far away a flat scene is seen.
+const FAR: f32 = 1e5;
 
 /// What the GPU has to offer for scenes.
 pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
@@ -42,12 +48,19 @@ pub struct Moment {
     /// How much of the day is over, from 0 to 1.
     pub day: f32,
     /// Where the mouse is, from 0 to 1. The y axis points down.
-    pub pointer: Vec2,
+    pub pointer: Option<Vec2>,
+}
+
+impl Moment {
+    /// Without a mouse everything is as if it was in the middle.
+    fn pointer(&self) -> Vec2 {
+        self.pointer.unwrap_or(Vec2::splat(0.5))
+    }
 }
 
 impl Default for Moment {
     fn default() -> Self {
-        Moment { time: 0.0, passed: 0.0, day: 0.5, pointer: Vec2::splat(0.5) }
+        Moment { time: 0.0, passed: 0.0, day: 0.5, pointer: None }
     }
 }
 
@@ -70,11 +83,16 @@ struct Ready {
     levels: [u32; 10],
     /// The picture of slot 0, if it's an animation.
     animated: Option<Arc<Picture>>,
+    particles: Option<plan::Particles>,
 }
 
 enum Action {
     Draw(Box<Ready>),
     Copy { from: TargetId, to: TargetId },
+}
+
+fn lock(crowds: &Mutex<Crowds>) -> MutexGuard<'_, Crowds> {
+    crowds.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub struct Renderer {
@@ -84,6 +102,8 @@ pub struct Renderer {
     layers: Vec<plan::Placed>,
     targets: Vec<Target>,
     actions: Vec<Action>,
+    /// Shared by all sizes of a scene.
+    crowds: Arc<Mutex<Crowds>>,
     frame: wgpu::Buffer,
     screen: Vec2,
     moves: bool,
@@ -152,6 +172,7 @@ impl Renderer {
             frame: frame(device),
             problems: Vec::new(),
         };
+        let mut crowds = None;
         let renderer = |size: [u32; 2]| {
             let screen = Vec2::new(size[0].max(1) as f32, size[1].max(1) as f32);
             let plan = plan::plan(files, &scene, screen, largest, &size_of);
@@ -161,10 +182,22 @@ impl Renderer {
             builder.problems = plan.problems;
             let actions = builder.actions(&plan.steps, &plan.layers, largest);
             let moves = actions.iter().any(|action| match action {
-                Action::Draw(ready) => ready.animated.is_some() || ready.round.moves(),
+                Action::Draw(ready) => {
+                    ready.animated.is_some() || ready.particles.is_some() || ready.round.moves()
+                }
                 Action::Copy { .. } => false,
             });
+            let new = || Arc::new(Mutex::new(Crowds::new(&scene, &plan.crowds)));
+            let crowds = crowds.get_or_insert_with(new).clone();
+            for action in &actions {
+                if let Action::Draw(ready) = action
+                    && let Some(about) = &ready.particles
+                {
+                    lock(&crowds).show(about.crowd, about.system, about.look);
+                }
+            }
             Renderer {
+                crowds,
                 device: device.clone(),
                 queue: queue.clone(),
                 layers: plan.layers,
@@ -209,10 +242,14 @@ impl Renderer {
         self.targets.iter().map(bytes).sum()
     }
 
+    /// How many pixels one unit of the scene has.
+    fn cover(&self) -> f32 {
+        (self.screen / self.scene_size()).max_element() * self.scene.zoom
+    }
+
     /// From the scene to the screen, which it covers completely.
     fn scene_matrix(&self) -> Mat4 {
-        let size = self.scene.size.unwrap_or(self.screen);
-        let cover = (self.screen / size).max_element() * self.scene.zoom;
+        let (size, cover) = (self.scene_size(), self.cover());
         let scale = Vec2::splat(2.0 * cover) / self.screen;
         // Nearly flat, but not fully: shaders need the way back from the screen too.
         Mat4::from_translation(Vec3::Z / 2.0)
@@ -220,24 +257,60 @@ impl Renderer {
             * Mat4::from_translation(-(size / 2.0).extend(0.0))
     }
 
+    /// Where the mouse is in the scene.
+    fn mouse(&self, moment: &Moment) -> Option<Vec2> {
+        let from_middle = moment.pointer? - 0.5;
+        let way = Vec2::new(from_middle.x, -from_middle.y) * self.screen / self.cover();
+        Some(self.scene_size() / 2.0 + way)
+    }
+
+    /// How far the mouse moves something that is at a place in the scene.
+    fn parallax(&self, object: &Object, matrix: &Mat4, moment: &Moment) -> Mat4 {
+        let Some(parallax) = self.scene.parallax else { return Mat4::IDENTITY };
+        let size = self.scene_size();
+        let pointer = moment.pointer();
+        let pointer = Vec2::new(0.5 - pointer.x, pointer.y - 0.5);
+        let origin = matrix.w_axis.truncate().truncate();
+        let off = origin - size / 2.0 + pointer * size * parallax.mouse;
+        let off = off * object.parallax_depth * parallax.amount;
+        Mat4::from_translation(off.extend(0.0))
+    }
+
     fn model(&self, layer: &plan::Placed, moment: &Moment) -> Mat4 {
         let object = &self.scene.objects[layer.object];
-        let mut matrix = self.scene.matrix(object);
-        if let Some(parallax) = self.scene.parallax {
-            let size = self.scene.size.unwrap_or(self.screen);
-            let pointer = Vec2::new(0.5 - moment.pointer.x, moment.pointer.y - 0.5);
-            let origin = matrix.w_axis.truncate().truncate();
-            let off = origin - size / 2.0 + pointer * size * parallax.mouse;
-            let off = off * object.parallax_depth * parallax.amount;
-            matrix = Mat4::from_translation(off.extend(0.0)) * matrix;
+        let matrix = self.scene.matrix(object);
+        self.parallax(object, &matrix, moment) * matrix
+    }
+
+    /// Where an object with particles is. It may be flat, but there has to be a way back.
+    fn place(&self, object: usize) -> Mat4 {
+        let mut matrix = self.scene.matrix(&self.scene.objects[object]);
+        if matrix.z_axis.truncate().length_squared() < 1e-12 {
+            matrix.z_axis = Vec4::Z;
         }
         matrix
     }
 
     /// Draws one frame.
     pub fn draw(&mut self, moment: &Moment) {
+        let crowds = self.crowds.clone();
+        let mut crowds = lock(&crowds);
+        let mouse = self.mouse(moment);
+        let around = |object| Surroundings { object: self.place(object), mouse };
+        crowds.advance(moment.time, (&self.device, &self.queue), around);
+        // The places of their objects, where the mouse moved them, and the same without the
+        // objects.
+        let crowd_places: Vec<_> = crowds
+            .objects()
+            .map(|index| {
+                let place = self.place(index);
+                let moved = self.parallax(&self.scene.objects[index], &place, moment);
+                [moved * place, moved]
+            })
+            .collect();
         self.queue.write_buffer(&self.frame, 0, &self.frame_values(moment));
         let scene = self.scene_matrix();
+        let size = self.scene_size();
         let places: Vec<_> = self
             .layers
             .iter()
@@ -272,7 +345,23 @@ impl Renderer {
             };
             let layer = ready.layer.map(|index| (&self.layers[index], places[index]));
             let corners = layer.map_or(Mat4::IDENTITY, |(layer, _)| layer.corners());
-            let (place, model) = layer.map_or((Mat4::IDENTITY, Mat4::IDENTITY), |(_, p)| p);
+            let (mut place, mut model) = layer.map_or((Mat4::IDENTITY, Mat4::IDENTITY), |(_, p)| p);
+            let mut eye = Vec3::Z;
+            let mut extra = [Vec4::ZERO; 2];
+            let mut particles = None;
+            if let Some(about) = &ready.particles {
+                particles = crowds.corners(about.crowd, about.system);
+                if particles.is_none() {
+                    continue;
+                }
+                let look = &about.look;
+                model = crowd_places[about.crowd][usize::from(look.in_scene)];
+                (place, eye) = match look.perspective {
+                    true => (scene * perspective(size) * model, particles::eye(size)),
+                    false => (scene * model, (size / 2.0).extend(FAR)),
+                };
+                extra = look.extra();
+            }
             let shown = ready.animated.as_ref().and_then(|picture| {
                 let frame = *picture.animation.as_ref()?.frame_at(moment.time)?;
                 let size = Vec2::from(*picture.sheets.get(frame.image as usize)?);
@@ -287,7 +376,7 @@ impl Renderer {
                 &Values {
                     view: match ready.view {
                         View::Fill => Mat4::IDENTITY,
-                        View::Place => place,
+                        View::Place | View::Particles => place,
                     },
                     place,
                     model,
@@ -298,10 +387,12 @@ impl Renderer {
                     pictures: ready.pictures,
                     levels: ready.levels,
                     screen: self.screen,
-                    pointer: moment.pointer,
+                    pointer: moment.pointer(),
                     ambient: self.scene.ambient,
                     skylight: self.scene.skylight,
                     frame_time: moment.passed,
+                    eye,
+                    extra,
                 },
             );
             let view = &self.targets[ready.target].view;
@@ -311,7 +402,13 @@ impl Renderer {
                 _ => wgpu::LoadOp::Load,
             };
             let mut pass = begin(&mut encoder, view, load);
-            ready.round.draw(&mut pass, &ready.corners, image);
+            match particles {
+                Some(corners) => {
+                    ready.round.set(&mut pass, 0);
+                    corners.draw(&mut pass);
+                }
+                None => ready.round.draw(&mut pass, &ready.corners, image),
+            }
         }
         if load.contains(&SCENE) {
             clear_to(&mut encoder, &self.targets[SCENE].view, clear);
@@ -321,7 +418,7 @@ impl Renderer {
 
     fn frame_values(&self, moment: &Moment) -> Vec<u8> {
         let texel = Vec2::ONE / self.screen;
-        let pointer = moment.pointer;
+        let pointer = moment.pointer();
         let mut values = vec![moment.time as f32, moment.day];
         for v in [pointer, pointer, texel, texel / 2.0] {
             values.extend(v.to_array());
@@ -631,6 +728,11 @@ impl Builder<'_> {
             format: self.targets[draw.target].texture.format(),
             blend: draw.blend,
             keep_alpha: draw.target == SCENE,
+            shape: match &draw.particles {
+                None => Shape::Rectangle,
+                Some(about) if about.look.is_ribbon() => Shape::Ribbon,
+                Some(_) => Shape::Particles,
+            },
         };
         let device = self.device;
         let setup = self.setups.entry(kind);
@@ -651,7 +753,9 @@ impl Builder<'_> {
                 Some(Source::File(picture)) => {
                     *size = picture.size;
                     levels[*slot as usize] = picture.levels;
-                    if *slot == 0 && picture.animation.is_some() {
+                    if draw.particles.is_some() {
+                        // They show frames in their own way.
+                    } else if *slot == 0 && picture.animation.is_some() {
                         animated = Some(picture.clone());
                         images = picture.views.len();
                     } else if *slot == 0 && draw.previous.is_none() {
@@ -720,6 +824,7 @@ impl Builder<'_> {
             pictures: sizes,
             levels,
             animated,
+            particles: draw.particles,
         }
     }
 }
