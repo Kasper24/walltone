@@ -12,6 +12,7 @@ use super::particles::Look;
 use crate::files::Files;
 use crate::material::{self, Action, Effect, Pass};
 use crate::particles::System;
+use crate::puppet::Puppet;
 use crate::scene::{Layer, Scene};
 
 /// Index into [`Plan::targets`].
@@ -94,6 +95,8 @@ pub struct Draw {
     pub inputs: BTreeMap<u32, String>,
     /// The layer it belongs to.
     pub layer: Option<usize>,
+    /// Shows the mesh of the layer instead of a rectangle.
+    pub mesh: bool,
     /// The particles it shows.
     pub particles: Option<Particles>,
     /// Colour and opacity of the layer, where they apply.
@@ -266,6 +269,7 @@ impl Planner<'_> {
                 names: HashMap::new(),
                 inputs: BTreeMap::new(),
                 layer: None,
+                mesh: false,
                 particles: Some(Particles { crowd, system: number, look }),
                 color: Vec4::ONE,
                 clear: false,
@@ -323,6 +327,11 @@ impl Planner<'_> {
         }
         let is_main =
             |step: &material::Step| step.target.is_none() && matches!(step.action, Action::Draw(_));
+        let puppet = layer.puppet.as_ref().filter(|_| !model.passthrough && !model.fullscreen);
+        if layer.puppet.is_none() && model.puppet.is_some() {
+            self.plan.problems.push(format!("layer {}: its mesh can't be read", object.id));
+        }
+        let mesh = puppet.is_some();
         let mains = effects.iter().flat_map(|e| &e.steps).filter(|s| is_main(s)).count();
         let draw = |pass, target, view| Draw {
             pass,
@@ -333,6 +342,7 @@ impl Planner<'_> {
             names: HashMap::new(),
             inputs: BTreeMap::new(),
             layer: Some(layer_index),
+            mesh: false,
             particles: None,
             color: Vec4::ONE,
             clear: false,
@@ -342,7 +352,8 @@ impl Planner<'_> {
             // Showing what is behind unchanged would do nothing.
             if !model.passthrough {
                 set_blend_mode(&mut base, layer.blend_mode);
-                let draw = Draw { blend: over, color, ..draw(base, SCENE, View::Place) };
+                puppet.iter().for_each(|puppet| add_bones(&mut base, puppet));
+                let draw = Draw { blend: over, color, mesh, ..draw(base, SCENE, View::Place) };
                 self.plan.steps.push(Step::Draw(Box::new(draw)));
             }
             return Ok(());
@@ -368,8 +379,9 @@ impl Planner<'_> {
         let first = Draw { color, clear: true, ..draw(base, buffers[0], view) };
         self.plan.steps.push(Step::Draw(Box::new(first)));
         let mut current = 0;
-        // Mixing colours needs a round of its own, and so does a picture that others use.
-        let extra = layer.blend_mode != 0 || wanted;
+        // Mixing colours needs a round of its own, and so does a picture that others use. Effects
+        // work on flat pictures, so what is drawn on a mesh has to be finished too.
+        let extra = layer.blend_mode != 0 || wanted || mesh;
         let mut left = mains;
         for effect in &effects {
             let mut names = HashMap::new();
@@ -441,9 +453,10 @@ impl Planner<'_> {
                     .next()
                     .ok_or_else(|| crate::Error::new("effectpassthrough.json is empty"))?;
                 set_blend_mode(&mut pass, layer.blend_mode);
+                puppet.iter().for_each(|puppet| add_bones(&mut pass, puppet));
                 let previous = Some(buffers[current]);
                 let blend = if layer.blend_mode == 0 { over } else { Blend::Replace };
-                let draw = Draw { previous, blend, ..draw(pass, SCENE, View::Place) };
+                let draw = Draw { previous, blend, mesh, ..draw(pass, SCENE, View::Place) };
                 self.waiting.insert(index, Step::Draw(Box::new(draw)));
             }
         }
@@ -484,6 +497,7 @@ impl Planner<'_> {
                 names: names.clone(),
                 inputs: BTreeMap::new(),
                 layer: None,
+                mesh: false,
                 particles: None,
                 color: Vec4::ONE,
                 clear: false,
@@ -496,6 +510,18 @@ impl Planner<'_> {
 fn set_blend_mode(pass: &mut Pass, mode: i64) {
     if mode != 0 {
         pass.overrides.insert("BLENDMODE".into(), mode);
+    }
+}
+
+/// Says which bones move what the pass draws.
+fn add_bones(pass: &mut Pass, puppet: &Puppet) {
+    let bones = puppet.bone_count() as i64;
+    if bones > 0 {
+        pass.overrides.insert("SKINNING".into(), 1);
+        pass.overrides.insert("BONECOUNT".into(), bones);
+        if puppet.fades() {
+            pass.overrides.insert("SKINNING_ALPHA".into(), 1);
+        }
     }
 }
 

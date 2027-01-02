@@ -1,10 +1,13 @@
 //! Reads `scene.json`: what is in a scene, where it is and how it's drawn.
 
+use std::sync::Arc;
+
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use serde_json::{Map, Value};
 
 use crate::files::Files;
 use crate::particles::System;
+use crate::puppet::{Play, Puppet};
 use crate::{Error, Result};
 
 /// The settings a wallpaper offers, with what the user picked.
@@ -141,6 +144,8 @@ pub struct Object {
     pub id: i64,
     pub name: String,
     pub parent: Option<i64>,
+    /// The part of the parent it is fixed to, if that is a character.
+    pub attachment: Option<String>,
     pub place: Place,
     pub visible: bool,
     pub parallax_depth: Vec2,
@@ -182,6 +187,8 @@ pub struct Layer {
     pub blend_mode: i64,
     /// Whether a layer that reworks what is behind it starts with that as its background.
     pub copy_background: bool,
+    /// The mesh that is drawn instead of a rectangle.
+    pub puppet: Option<Arc<Puppet>>,
     /// Changes to the model's material.
     pub instance: Value,
     /// Effects that are on, with what the scene changes about them.
@@ -197,7 +204,7 @@ pub struct Model {
     pub autosize: bool,
     /// Shows the picture up to its very edge.
     pub no_padding: bool,
-    /// A mesh to draw instead of a rectangle.
+    /// The file of a mesh to draw instead of a rectangle.
     pub puppet: Option<String>,
     /// Works on what is behind it.
     pub passthrough: bool,
@@ -264,15 +271,21 @@ impl Scene {
         self.objects.iter().find(|o| o.id == id)
     }
 
-    /// Where an object is in the scene, together with everything it belongs to.
-    pub fn matrix(&self, object: &Object) -> Mat4 {
+    /// Where an object is in the scene at a time, together with everything it belongs to.
+    pub fn matrix(&self, object: &Object, time: f64) -> Mat4 {
         let mut matrix = object.place.matrix();
-        let mut parent = object.parent;
+        let (mut parent, mut attachment) = (object.parent, &object.attachment);
         // Limited, because a broken scene can have objects that belong to each other.
         for _ in 0..64 {
             let Some(next) = parent.and_then(|id| self.object(id)) else { break };
+            let puppet = next.layer.as_ref().and_then(|layer| layer.puppet.as_ref());
+            if let (Some(puppet), Some(name)) = (puppet, attachment)
+                && let Some(place) = puppet.attachment(name, time)
+            {
+                matrix = place * matrix;
+            }
             matrix = next.place.matrix() * matrix;
-            parent = next.parent;
+            (parent, attachment) = (next.parent, &next.attachment);
         }
         matrix
     }
@@ -299,6 +312,7 @@ impl Object {
             id: whole("id").unwrap_or(-1),
             name: f.text("name").unwrap_or_default(),
             parent: whole("parent"),
+            attachment: f.text("attachment"),
             place: Place {
                 origin: f.vec3("origin", Vec3::ZERO),
                 angles: f.vec3("angles", Vec3::ZERO),
@@ -327,6 +341,20 @@ impl Layer {
             let passes = json.get("passes").and_then(Value::as_array).cloned();
             Some((effect.text("file")?, passes.unwrap_or_default()))
         });
+        let puppet = model.puppet.as_ref().and_then(|path| {
+            let mesh = crate::model::Model::read(&files.read(path)?).ok()?;
+            let plays = f.json.get("animationlayers").and_then(Value::as_array);
+            let plays = plays.into_iter().flatten().filter_map(|json| {
+                let f = Fields { json, settings: f.settings };
+                f.flag("visible", true).then(|| Play {
+                    animation: json.get("animation").and_then(Value::as_u64).unwrap_or(0),
+                    rate: f.number("rate", 1.0),
+                    blend: f.number("blend", 1.0),
+                    additive: f.flag("additive", false),
+                })
+            });
+            Some(Arc::new(Puppet::new(mesh, &plays.collect::<Vec<_>>())))
+        });
         let alignment = f.text("alignment").unwrap_or_default();
         let side = |less, more| match () {
             _ if alignment.contains(less) => -0.5,
@@ -342,6 +370,7 @@ impl Layer {
             copy_background: f.flag("copybackground", true),
             instance: f.json.get("instance").cloned().unwrap_or_default(),
             effects: effects.collect(),
+            puppet,
             model,
         })
     }
@@ -400,11 +429,11 @@ mod tests {
         assert_eq!(scene.size, Some(Vec2::new(200.0, 100.0)));
         assert_eq!((scene.bloom.unwrap().strength, scene.parallax.is_none()), (2.0, true));
         let object = scene.object(2).unwrap();
-        let at = scene.matrix(object).transform_point3(Vec3::new(1.0, 0.0, 0.0));
+        let at = scene.matrix(object, 0.0).transform_point3(Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(at, Vec3::new(122.0, 50.0, 0.0));
         assert!(!scene.shown(object));
         let layer = object.layer.as_ref().unwrap();
         assert_eq!((layer.anchor, layer.effects.len()), (Vec2::new(-0.5, 0.5), 1));
-        scene.matrix(scene.object(3).unwrap());
+        scene.matrix(scene.object(3).unwrap(), 0.0);
     }
 }

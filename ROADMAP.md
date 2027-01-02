@@ -21,7 +21,7 @@ Others who have solved parts of this:
 
 Walltone draws scenes itself. Compared with Wallpaper Engine, these parts are still missing, roughly in this order:
 
-- Characters that move with bones ("puppets")
+- Characters whose hair or clothes swing by themselves, and faces that change shape
 - Text, clocks and everything else that is done with scripts
 - Sound, and what moves with music
 - What follows the mouse

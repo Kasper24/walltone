@@ -29,6 +29,19 @@ pub struct Mesh {
     pub parts: Vec<Part>,
 }
 
+impl Mesh {
+    /// Whether it can show a picture.
+    pub fn has_picture(&self) -> bool {
+        let needed = VertexLayout::POSITION | VertexLayout::TEXCOORD;
+        self.layout.0 & needed == needed
+    }
+
+    pub fn has_bones(&self) -> bool {
+        let needed = VertexLayout::BONES | VertexLayout::WEIGHTS;
+        self.layout.0 & needed == needed
+    }
+}
+
 /// A run of `indices`.
 #[derive(Clone, Copy, Debug)]
 pub struct Part {

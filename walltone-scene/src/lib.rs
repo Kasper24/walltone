@@ -10,6 +10,7 @@ mod json;
 pub mod material;
 pub mod model;
 pub mod particles;
+pub mod puppet;
 pub mod render;
 pub mod scene;
 pub mod shader;

@@ -1,5 +1,6 @@
 //! Draws scenes with the GPU.
 
+mod mesh;
 mod particles;
 mod pass;
 mod picture;
@@ -14,12 +15,14 @@ use wgpu::TextureFormat;
 
 use crate::files::Files;
 use crate::particles::Surroundings;
+use crate::puppet::Puppet;
 use crate::scene::{Object, Scene, Settings, numbers};
 use crate::shader::Translator;
 use crate::tex::Texture;
 use crate::{Error, Result};
+use mesh::{Bones, Mesh};
 use particles::{Crowds, perspective};
-use pass::{Bound, Kind, Round, Setup, Shape, Values, rectangle};
+use pass::{Bound, Kind, Round, Setup, Shape, Values, buffer, rectangle};
 use picture::{Picture, Prepared};
 pub use plan::Plan;
 use plan::{BEHIND, Blend, Draw, PixelFormat, SCENE, Step, TargetId, View};
@@ -78,6 +81,8 @@ struct Ready {
     color: Vec4,
     clear: bool,
     corners: wgpu::Buffer,
+    /// What is drawn instead of a rectangle.
+    mesh: Option<Mesh>,
     /// Sizes of the pictures by slot.
     pictures: [[f32; 4]; 10],
     levels: [u32; 10],
@@ -89,6 +94,11 @@ struct Ready {
 enum Action {
     Draw(Box<Ready>),
     Copy { from: TargetId, to: TargetId },
+}
+
+/// The mesh of a layer, if it has one.
+fn puppet_of<'a>(scene: &'a Scene, layer: &plan::Placed) -> Option<&'a Puppet> {
+    scene.objects[layer.object].layer.as_ref()?.puppet.as_deref()
 }
 
 fn lock(crowds: &Mutex<Crowds>) -> MutexGuard<'_, Crowds> {
@@ -162,6 +172,7 @@ impl Renderer {
             device,
             queue,
             files,
+            scene: &scene,
             settings,
             translator: Translator::new(files),
             targets: Vec::new(),
@@ -183,7 +194,12 @@ impl Renderer {
             let actions = builder.actions(&plan.steps, &plan.layers, largest);
             let moves = actions.iter().any(|action| match action {
                 Action::Draw(ready) => {
-                    ready.animated.is_some() || ready.particles.is_some() || ready.round.moves()
+                    let layer = ready.layer.filter(|_| ready.mesh.is_some());
+                    let puppet = layer.and_then(|index| puppet_of(&scene, &plan.layers[index]));
+                    ready.animated.is_some()
+                        || ready.particles.is_some()
+                        || ready.round.moves()
+                        || puppet.is_some_and(Puppet::moves)
                 }
                 Action::Copy { .. } => false,
             });
@@ -278,13 +294,13 @@ impl Renderer {
 
     fn model(&self, layer: &plan::Placed, moment: &Moment) -> Mat4 {
         let object = &self.scene.objects[layer.object];
-        let matrix = self.scene.matrix(object);
+        let matrix = self.scene.matrix(object, moment.time);
         self.parallax(object, &matrix, moment) * matrix
     }
 
     /// Where an object with particles is. It may be flat, but there has to be a way back.
-    fn place(&self, object: usize) -> Mat4 {
-        let mut matrix = self.scene.matrix(&self.scene.objects[object]);
+    fn place(&self, object: usize, time: f64) -> Mat4 {
+        let mut matrix = self.scene.matrix(&self.scene.objects[object], time);
         if matrix.z_axis.truncate().length_squared() < 1e-12 {
             matrix.z_axis = Vec4::Z;
         }
@@ -296,14 +312,14 @@ impl Renderer {
         let crowds = self.crowds.clone();
         let mut crowds = lock(&crowds);
         let mouse = self.mouse(moment);
-        let around = |object| Surroundings { object: self.place(object), mouse };
+        let around = |object| Surroundings { object: self.place(object, moment.time), mouse };
         crowds.advance(moment.time, (&self.device, &self.queue), around);
         // The places of their objects, where the mouse moved them, and the same without the
         // objects.
         let crowd_places: Vec<_> = crowds
             .objects()
             .map(|index| {
-                let place = self.place(index);
+                let place = self.place(index, moment.time);
                 let moved = self.parallax(&self.scene.objects[index], &place, moment);
                 [moved * place, moved]
             })
@@ -321,6 +337,11 @@ impl Renderer {
                     (scene * model, model)
                 }
             })
+            .collect();
+        let bones: Vec<_> = self
+            .layers
+            .iter()
+            .map(|layer| Some(Bones::new(puppet_of(&self.scene, layer)?, moment.time)))
             .collect();
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let clear = self.scene.clear;
@@ -371,6 +392,11 @@ impl Renderer {
             });
             let (image, origin, sides) =
                 shown.unwrap_or((0, Vec2::ZERO, Vec4::new(1.0, 0.0, 0.0, 1.0)));
+            if ready.mesh.is_some()
+                && let Some(bones) = ready.layer.and_then(|index| bones[index].as_ref())
+            {
+                ready.round.move_bones(bones);
+            }
             ready.round.update(
                 &self.queue,
                 &Values {
@@ -407,7 +433,13 @@ impl Renderer {
                     ready.round.set(&mut pass, 0);
                     corners.draw(&mut pass);
                 }
-                None => ready.round.draw(&mut pass, &ready.corners, image),
+                None => match &ready.mesh {
+                    Some(mesh) => {
+                        ready.round.set(&mut pass, image);
+                        mesh.draw(&mut pass);
+                    }
+                    None => ready.round.draw(&mut pass, &ready.corners, image),
+                },
             }
         }
         if load.contains(&SCENE) {
@@ -528,6 +560,7 @@ struct Builder<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     files: &'a dyn Files,
+    scene: &'a Scene,
     settings: &'a Settings,
     translator: Translator<'a>,
     targets: Vec<Target>,
@@ -729,6 +762,7 @@ impl Builder<'_> {
             blend: draw.blend,
             keep_alpha: draw.target == SCENE,
             shape: match &draw.particles {
+                None if draw.mesh => Shape::Mesh,
                 None => Shape::Rectangle,
                 Some(about) if about.look.is_ribbon() => Shape::Ribbon,
                 Some(_) => Shape::Particles,
@@ -806,13 +840,12 @@ impl Builder<'_> {
             _ => Vec2::ZERO,
         };
         let corners = rectangle(corners, [inset, used - inset]);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: corners.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let mesh = draw.layer.filter(|_| draw.mesh).and_then(|index| {
+            let layer = &layers[index];
+            let middle = -layer.anchor * layer.size;
+            let puppet = puppet_of(self.scene, layer)?;
+            Some(Mesh::new(self.device, self.queue, puppet, middle, used))
         });
-        self.queue.write_buffer(&buffer, 0, &corners);
         Ready {
             round,
             target: draw.target,
@@ -820,7 +853,8 @@ impl Builder<'_> {
             layer: draw.layer,
             color: draw.color,
             clear: draw.clear || (draw.target != SCENE && draw.blend != Blend::Replace),
-            corners: buffer,
+            corners: buffer(self.device, self.queue, &corners, wgpu::BufferUsages::VERTEX),
+            mesh,
             pictures: sizes,
             levels,
             animated,

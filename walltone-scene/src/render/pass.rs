@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 use glam::{Mat3, Mat4, Vec2, Vec4};
 use wgpu::{ShaderStages, TextureFormat};
 
+use super::mesh::{self, Bones};
 use super::particles;
 use super::plan::Blend;
 use crate::shader::{
@@ -13,7 +14,7 @@ use crate::shader::{
 
 /// Corners of a rectangle: position, place in the picture, colour, and zeros for everything else
 /// a shader may ask for.
-const VERTEX: u64 = 13 * 4;
+pub const CORNER: u64 = 13 * 4;
 const CORNERS: [[f32; 2]; 4] = [[-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
 
 /// A rectangle whose corners are at -1 and 1 before `matrix` moves them, and that shows the part
@@ -153,6 +154,7 @@ pub enum Shape {
     /// One rectangle for each particle.
     Particles,
     Ribbon,
+    Mesh,
 }
 
 fn vertex_format(ty: UniformType) -> wgpu::VertexFormat {
@@ -228,11 +230,15 @@ impl Setup {
             .map(|attribute| wgpu::VertexAttribute {
                 format: vertex_format(attribute.ty),
                 offset: match attribute.name.as_str() {
-                    name if kind.shape != Shape::Rectangle => particles::offset(name),
+                    name if matches!(kind.shape, Shape::Particles | Shape::Ribbon) => {
+                        particles::offset(name)
+                    }
                     "a_Position" | "a_PositionVec4" | "a_PositionC1" => 0,
                     "a_TexCoord" => 3 * 4,
                     "a_Color" => 5 * 4,
-                    _ => 9 * 4,
+                    name => {
+                        mesh::offset(name).filter(|_| kind.shape == Shape::Mesh).unwrap_or(9 * 4)
+                    }
                 },
                 shader_location: attribute.location,
             })
@@ -280,18 +286,22 @@ impl Setup {
                 compilation_options: compilation_options.clone(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: match kind.shape {
-                        Shape::Rectangle => VERTEX,
+                        Shape::Rectangle => CORNER,
+                        Shape::Mesh => mesh::VERTEX,
                         Shape::Particles | Shape::Ribbon => particles::VERTEX,
                     },
                     step_mode: match kind.shape {
                         Shape::Particles => wgpu::VertexStepMode::Instance,
-                        Shape::Rectangle | Shape::Ribbon => wgpu::VertexStepMode::Vertex,
+                        _ => wgpu::VertexStepMode::Vertex,
                     },
                     attributes: &attributes,
                 })],
             },
             primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                topology: match kind.shape {
+                    Shape::Mesh => wgpu::PrimitiveTopology::TriangleList,
+                    _ => wgpu::PrimitiveTopology::TriangleStrip,
+                },
                 ..wgpu::PrimitiveState::default()
             },
             depth_stencil: None,
@@ -402,6 +412,25 @@ pub struct Round {
     pictures: Vec<wgpu::BindGroup>,
     /// Values that come from Walltone, not from the wallpaper.
     own: Vec<UniformMember>,
+    /// What moves the bones, and how visible they are.
+    bones: [Option<UniformMember>; 2],
+}
+
+/// Gives the GPU something.
+pub fn buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    content: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: content.len().next_multiple_of(4).max(4) as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, content);
+    buffer
 }
 
 /// A picture as a shader reads it.
@@ -486,12 +515,34 @@ impl Round {
             group,
             pictures: pictures.collect(),
             own: own.collect(),
+            bones: ["g_Bones", "g_BonesAlpha"].map(|name| reflection.uniform(name).cloned()),
             values,
         }
     }
 
     pub fn moves(&self) -> bool {
         self.moves
+    }
+
+    /// Moves the bones of a character.
+    pub fn move_bones(&mut self, bones: &Bones) {
+        let [moved, opacity] = &self.bones;
+        if let Some(member) = moved
+            && let UniformType::Matrix { columns, rows } = member.ty
+        {
+            for (matrix, i) in bones.moved.iter().zip(0..member.array_len) {
+                for column in 0..columns.min(4) {
+                    let list = matrix.col(column.into()).to_array();
+                    let offset = member.offset + i * member.array_stride + 16 * u32::from(column);
+                    put(&mut self.values, offset, &list[..usize::from(rows).min(4)]);
+                }
+            }
+        }
+        if let Some(member) = opacity {
+            for (opacity, i) in bones.opacity.iter().zip(0..member.array_len) {
+                put(&mut self.values, member.offset + i * member.array_stride, &[*opacity]);
+            }
+        }
     }
 
     /// Brings the values up to date.
