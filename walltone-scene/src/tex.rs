@@ -179,16 +179,20 @@ impl<'a> Texture<'a> {
 
     /// What a level holds, told from the data itself.
     pub fn content(&self, level: &Level) -> Content {
-        let pixels = self.format.bytes(level.width, level.height) * u64::from(level.depth);
-        if level.data.len() as u64 == pixels {
-            Content::Pixels
-        } else if level.data.get(4..8) == Some(b"ftyp") {
-            Content::Video
-        } else if image::guess_format(&level.data).is_ok() {
-            Content::Image
-        } else {
-            Content::Pixels
-        }
+        content(self.format, level)
+    }
+}
+
+pub(crate) fn content(format: Format, level: &Level) -> Content {
+    let pixels = format.bytes(level.width, level.height) * u64::from(level.depth);
+    if level.data.len() as u64 == pixels {
+        Content::Pixels
+    } else if level.data.get(4..8) == Some(b"ftyp") {
+        Content::Video
+    } else if image::guess_format(&level.data).is_ok() {
+        Content::Image
+    } else {
+        Content::Pixels
     }
 }
 
@@ -243,12 +247,10 @@ fn animation(r: &mut Reader) -> Result<Animation> {
     for _ in 0..count {
         let (image, seconds) = (r.u32()?, r.f32()?);
         // The first version has whole numbers where later ones have fractions.
-        let mut side = || if version == 1 { Ok(r.u32()? as f32) } else { r.f32() };
+        let mut side = || if version == 1 { Ok(r.i32()? as f32) } else { r.f32() };
         let v = [side()?, side()?, side()?, side()?, side()?, side()?];
-        let (mut across, mut down) = ([v[2], v[3]], [v[4], v[5]]);
-        if version == 1 {
-            (across[1], down[0]) = (0.0, 0.0);
-        }
+        // Frames can lie on their side to save space.
+        let (across, down) = ([v[2], v[3]], [v[4], v[5]]);
         frames.push(Frame { image, seconds, origin: [v[0], v[1]], across, down });
     }
     if let (true, Some(first)) = (version < 3, frames.first()) {
@@ -345,5 +347,24 @@ mod tests {
         let x = |t| a.frame_at(t).unwrap().origin[0];
         assert_eq!([x(0.1), x(0.7), x(1.2), x(9.9)], [0.0, 1.0, 0.0, 1.0]);
         assert!(Animation::default().frame_at(1.0).is_none());
+    }
+
+    #[test]
+    fn the_first_version_has_whole_numbers() {
+        let mut f = File::new(9, ANIMATED, 2, "TEXB0001");
+        f.add(&[1, 1, 2, 2, 4, 0]);
+        f.0.extend(b"TEXS0001\0");
+        // Once as it is, once lying on its side.
+        for frame in [[0, 0, 2, 0, 0, 1], [0, 2, 0, -2, 1, 0i32]] {
+            if frame[2] == 2 {
+                f.add(&[2]);
+            }
+            f.add(&[0, 0.1f32.to_bits()]);
+            f.add(&frame.map(|n| n as u32));
+        }
+        let animation = Texture::read(&f.0).unwrap().animation.unwrap();
+        assert_eq!((animation.width, animation.height), (2, 1));
+        let frame = animation.frames[1];
+        assert_eq!((frame.origin, frame.across, frame.down), ([0.0, 2.0], [0.0, -2.0], [1.0, 0.0]));
     }
 }

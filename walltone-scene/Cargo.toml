@@ -8,12 +8,16 @@ rust-version.workspace = true
 license = "GPL-3.0 AND MIT"
 
 [dependencies]
+glam = { version = "0.30", default-features = false, features = ["std"] }
 image.workspace = true
 lz4_flex = { version = "0.13", default-features = false, features = ["std", "safe-decode", "safe-encode"] }
 # The version wgpu uses, so that it takes the shaders as they are.
 naga = { version = "31", features = ["glsl-in"] }
 rayon = "1"
 serde_json.workspace = true
+wgpu = { version = "31", default-features = false, features = ["std", "naga-ir"] }
 
 [dev-dependencies]
 naga = { version = "31", features = ["spv-out", "hlsl-out", "msl-out"] }
+pollster = "0.4"
+wgpu = { version = "31", default-features = false, features = ["vulkan", "dx12", "metal"] }

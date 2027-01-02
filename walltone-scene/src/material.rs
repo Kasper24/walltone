@@ -127,7 +127,11 @@ pub struct Buffer {
     pub name: String,
     /// How many times smaller than the layer it is.
     pub scale: f32,
+    /// The length of its longest side, which wins over the scale.
+    pub fit: Option<f32>,
     pub format: String,
+    /// Keeps its content from one frame to the next, so nothing else may draw into it.
+    pub unique: bool,
 }
 
 impl Effect {
@@ -141,7 +145,9 @@ impl Effect {
             effect.buffers.push(Buffer {
                 name: text(buffer, "name"),
                 scale: buffer.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                fit: buffer.get("fit").and_then(Value::as_f64).map(|n| n as f32),
                 format: text(buffer, "format"),
+                unique: buffer.get("unique").and_then(Value::as_bool).unwrap_or(false),
             });
         }
         let mut changes = changes.iter();

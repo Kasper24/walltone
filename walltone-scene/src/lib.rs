@@ -9,6 +9,8 @@ pub mod files;
 mod json;
 pub mod material;
 pub mod model;
+pub mod render;
+pub mod scene;
 pub mod shader;
 pub mod tex;
 
